@@ -75,6 +75,7 @@ import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CoralDanger
 import androidx.compose.ui.platform.testTag
 import com.example.noc.engine.AccountingAndCounterEngine
+import com.example.noc.engine.SubscriberAnalyticsEngine
 import com.example.noc.model.DataFreshness
 import com.example.noc.model.NocWorkspaceMode
 import com.example.noc.model.SubscriberAssociationStatus
@@ -448,6 +449,47 @@ fun SubscriberDetailContent(
                     )
                 }
             }
+        }
+
+        // Phase 7D.3: subscriber-scoped analytics (CPE telemetry + session
+        // counters + own-ONT optical + topology chain). Company-checked in
+        // SubscriberAnalyticsEngine; tower/node totals are never substituted.
+        val analytics = remember(state.noc, subscriber.id, linkedDevice?.id) {
+            SubscriberAnalyticsEngine.resolve(state.noc, subscriber, linkedDevice)
+        }
+        val sheetSession = remember(state.noc.sessions, subscriber.id, subscriber.username) {
+            state.noc.sessions.firstOrNull {
+                it.companyId == subscriber.companyId &&
+                    (it.subscriberId == subscriber.id || it.username.equals(subscriber.username, ignoreCase = true))
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        SubscriberTopologyAnalyticsCard(
+            data = analytics,
+            modifier = Modifier.testTag("subscriber_topology_chain_card")
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        SubscriberThroughputAnalyticsCard(
+            data = analytics,
+            session = sheetSession,
+            modifier = Modifier.testTag("subscriber_throughput_card")
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        SubscriberConsumptionAnalyticsCard(
+            data = analytics,
+            modifier = Modifier.testTag("subscriber_consumption_card")
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        SubscriberWirelessAnalyticsCard(
+            data = analytics,
+            modifier = Modifier.testTag("subscriber_wireless_card")
+        )
+        if (analytics.linkedOnu != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            SubscriberOpticalAnalyticsCard(
+                data = analytics,
+                modifier = Modifier.testTag("subscriber_optical_card")
+            )
         }
 
         // Phase 7D.1: the former primary/finance/communication button rows

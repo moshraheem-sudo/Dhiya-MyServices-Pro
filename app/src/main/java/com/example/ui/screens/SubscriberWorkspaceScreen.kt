@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.utils.ExportPrintHelper
+import com.example.noc.engine.SubscriberAnalyticsEngine
 import com.example.core.utils.NetworkProbeHelper
 import com.example.core.utils.formatDate
 import com.example.core.utils.formatIqd
@@ -174,6 +175,14 @@ fun SubscriberWorkspaceScreen(
                     (!subscriber.ipAddress.isNullOrBlank() && dev.ipAddress == subscriber.ipAddress) ||
                     (!subscriber.macAddress.isNullOrBlank() && dev.macAddress.equals(subscriber.macAddress, ignoreCase = true))
             }
+        }
+        // Phase 7D.3: company-checked subscriber-scoped analytics resolution.
+        val analytics = remember(noc, subscriber.id, cpeDevices.firstOrNull()?.id) {
+            SubscriberAnalyticsEngine.resolve(
+                state = noc,
+                subscriber = subscriber,
+                linkedDevice = cpeDevices.firstOrNull()
+            )
         }
         val nodeHistory = remember(noc.telemetryHistory, boundNode?.id) {
             val nid = boundNode?.id ?: return@remember emptyList()
@@ -381,6 +390,41 @@ fun SubscriberWorkspaceScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Phase 7D.3: subscriber-scoped analytics (existing cards below unchanged).
+            item {
+                SubscriberTopologyAnalyticsCard(
+                    data = analytics,
+                    modifier = Modifier.testTag("workspace_topology_chain_card")
+                )
+            }
+            item {
+                SubscriberThroughputAnalyticsCard(
+                    data = analytics,
+                    session = session,
+                    modifier = Modifier.testTag("workspace_throughput_card")
+                )
+            }
+            item {
+                SubscriberConsumptionAnalyticsCard(
+                    data = analytics,
+                    modifier = Modifier.testTag("workspace_consumption_card")
+                )
+            }
+            item {
+                SubscriberWirelessAnalyticsCard(
+                    data = analytics,
+                    modifier = Modifier.testTag("workspace_wireless_card")
+                )
+            }
+            if (analytics.linkedOnu != null) {
+                item {
+                    SubscriberOpticalAnalyticsCard(
+                        data = analytics,
+                        modifier = Modifier.testTag("workspace_optical_card")
+                    )
                 }
             }
 
