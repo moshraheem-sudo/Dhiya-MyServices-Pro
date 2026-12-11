@@ -326,6 +326,16 @@ class MikroTikRestTransportChannel(
  * Supports both post-6.43 single-stage /login and legacy pre-6.43 MD5 challenge-response.
  * Strictly read-only commands (/system/identity, /system/resource, /interface/print, /ppp/active/print, registration-table).
  */
+/** Default direct socket connector (legacy behaviour when no transport is configured). */
+val MikroTikChannelsDefaultSocket: (String, Int, Boolean) -> Socket = { host, port, useTls ->
+    if (useTls) {
+        val sock = SSLSocketFactory.getDefault().createSocket()
+        sock.connect(InetSocketAddress(host, port), 3500); sock
+    } else {
+        Socket().apply { connect(InetSocketAddress(host, port), 3500) }
+    }
+}
+
 class MikroTikBinaryApiChannel(
     override val protocolKind: MikroTikProtocolKind = MikroTikProtocolKind.BINARY_API_TLS_8729,
     private val socketConnector: (String, Int, Boolean) -> Socket = ::defaultSocketConnector

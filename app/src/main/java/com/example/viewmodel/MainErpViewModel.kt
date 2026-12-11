@@ -138,7 +138,28 @@ class MainErpViewModel(
     val guestStore: GuestLocalStore? = if (isGuestMode) GuestLocalStore() else null,
     private val persistentNocRepo: PersistentNocRepository? = null,
     private val lanMonitor: LanReachabilityMonitor? = null,
-    private val probeCoordinator: LiveNetworkProbeCoordinator? = persistentNocRepo?.let { LiveNetworkProbeCoordinator(it) },
+    private val probeCoordinator: LiveNetworkProbeCoordinator? = persistentNocRepo?.let { repo ->
+        // Phase 7B.1: active RoutingDeviceTransport — direct LAN sockets/UDP when the
+        // LanReachabilityMonitor reports DIRECT_LAN; otherwise the (disabled-by-default)
+        // relay fails closed. Protocol clients inside the coordinator use this transport
+        // for their actual TCP/UDP traffic.
+        val routing = com.example.noc.transport.RoutingDeviceTransport(
+            direct = com.example.noc.transport.DirectDeviceTransport(),
+            relay = com.example.noc.transport.DisabledRelayTransport(),
+            isOnTargetLan = {
+                lanMonitor?.reachability?.value?.mode ==
+                    com.example.noc.contracts.TransportMode.DIRECT_LAN
+            }
+        )
+        LiveNetworkProbeCoordinator(
+            persistentRepo = repo,
+            transport = routing,
+            routeVerified = {
+                lanMonitor?.reachability?.value?.mode ==
+                    com.example.noc.contracts.TransportMode.DIRECT_LAN
+            }
+        )
+    },
     private val appContext: Context? = null
 ) : ViewModel() {
 

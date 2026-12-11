@@ -684,10 +684,11 @@ private fun TopologyNodeCard(
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 StatusPill(text = node.state.labelAr, color = stateColor)
-                // Phase 7B: suspected (single-failure DEGRADED) vs confirmed (repeated OFFLINE) never conflated.
+                // Phase 7B.1: repeated unreachable alone does NOT prove physical failure — OFFLINE
+                // is an operational state; physical confirmation needs parent/agent corroboration.
                 when (node.state) {
                     NocNodeState.DEGRADED -> StatusPill(text = tr("مشتبه - يحتاج إعادة فحص", "Suspected - re-probe"), color = AmberWarning)
-                    NocNodeState.OFFLINE -> StatusPill(text = tr("مؤكد بعد تكرار الفشل", "Confirmed (repeated)"), color = CoralDanger)
+                    NocNodeState.OFFLINE -> StatusPill(text = tr("غير قابل للوصول متكرراً — مشتبه، يحتاج تأكيداً", "Repeated unreachable — suspected, needs corroboration"), color = CoralDanger)
                     else -> Unit
                 }
                 DataFreshnessBadge(node.freshness)

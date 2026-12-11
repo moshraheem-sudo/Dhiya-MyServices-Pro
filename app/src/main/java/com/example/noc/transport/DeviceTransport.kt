@@ -30,17 +30,31 @@ data class OutageAssessment(
     val consecutiveFailures: Int = 0
 ) {
     companion object {
-        fun assess(state: ConnectivityState, consecutiveFailures: Int, routeVerified: Boolean): OutageAssessment {
-            val confirmed = state == ConnectivityState.UNREACHABLE && routeVerified && consecutiveFailures >= 2
+        /**
+         * Phase 7B.1 correction: repeated UNREACHABLE results alone NEVER prove a physical
+         * device failure (route/filtering/power/IP changes can all mimic it). Confirmation
+         * requires independent corroboration (parent/agent evidence, physical sighting, or a
+         * verified on-LAN route plus corroboratingParent flag from the caller).
+         */
+        fun assess(
+            state: ConnectivityState,
+            consecutiveFailures: Int,
+            routeVerified: Boolean,
+            corroboratedByParentOrAgent: Boolean = false
+        ): OutageAssessment {
+            val confirmed = state == ConnectivityState.UNREACHABLE && routeVerified &&
+                consecutiveFailures >= 2 && corroboratedByParentOrAgent
             val summary = when {
-                confirmed -> "Physical outage likely: route verified and repeated unreachable probes."
+                confirmed -> "Outage corroborated: repeated unreachable on verified route + parent/agent evidence."
                 state == ConnectivityState.TIMEOUT -> "Timeout only - not an outage (slow/filtered/wrong route possible)."
                 state == ConnectivityState.AUTH_FAILED -> "Authentication failed - check credentials/community. Not an outage."
                 state == ConnectivityState.UNSUPPORTED -> "Unsupported vendor/protocol path. Not an outage."
                 state == ConnectivityState.UNMEASURED -> "Not yet measured on the selected route."
                 state == ConnectivityState.CACHED -> "Last measured value served from cache."
                 state == ConnectivityState.STALE -> "Last measurement is stale; re-probe before judging."
-                state == ConnectivityState.UNREACHABLE -> "Unreachable on this route (first failure) - re-probe; not yet confirmed outage."
+                state == ConnectivityState.UNREACHABLE && consecutiveFailures >= 2 ->
+                    "Repeated unreachable on this route - suspected only; does NOT prove physical failure without corroboration."
+                state == ConnectivityState.UNREACHABLE -> "Unreachable on this route (first failure) - re-probe; not an outage."
                 else -> "Measured reachable."
             }
             return OutageAssessment(state, confirmed, summary, consecutiveFailures)
@@ -73,6 +87,9 @@ interface DeviceTransport {
     val kind: TransportKind
     suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int = 2000): ProbeOutcome
     suspend fun udpExchange(host: String, port: Int, payload: ByteArray, timeoutMs: Int = 2000): ProbeOutcome
+    /** Open a connected byte-stream socket through this transport (RouterOS binary API, SSH).
+     *  Returns null when this transport cannot provide a stream (HTTP relay channel is not a socket). */
+    fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int = 3500): Socket? = null
     suspend fun httpGet(
         host: String, port: Int, path: String, useHttps: Boolean,
         headers: Map<String, String> = emptyMap(), timeoutMs: Int = 3000
@@ -96,6 +113,13 @@ object DeviceAddressPolicy {
 
 class DirectDeviceTransport : DeviceTransport {
     override val kind: TransportKind = TransportKind.DIRECT
+
+    override fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int): Socket? {
+        val sock = if (useTls) javax.net.ssl.SSLSocketFactory.getDefault().createSocket()
+            else Socket()
+        sock.connect(InetSocketAddress(InetAddress.getByName(host.trim()), port), timeoutMs)
+        return sock
+    }
 
     override suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int): ProbeOutcome =
         withContext(Dispatchers.IO) {
@@ -171,6 +195,11 @@ class LoopbackRelayTransport(
     private val udpHandlers: Map<String, (ByteArray) -> ByteArray> = emptyMap()
 ) : DeviceTransport {
     override val kind: TransportKind = TransportKind.LOOPBACK_FIXTURE
+    override fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int): Socket? {
+        val sock = Socket()
+        sock.connect(InetSocketAddress(InetAddress.getByName(host.trim()), port), timeoutMs)
+        return sock
+    }
     override suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int): ProbeOutcome {
         val key = "$host:$port"
         return if (tcpHandlers.containsKey(key) || udpHandlers.containsKey(key)) ProbeOutcome.TcpConnected(1)
@@ -200,6 +229,8 @@ class RoutingDeviceTransport(
         else if (DeviceAddressPolicy.isLoopback(host)) direct
         else relay
     }
+    override fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int): Socket? =
+        pick(host).openSocket(host, port, useTls, timeoutMs)
     override suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int): ProbeOutcome =
         pick(host).tcpConnect(host, port, timeoutMs)
     override suspend fun udpExchange(host: String, port: Int, payload: ByteArray, timeoutMs: Int): ProbeOutcome =
@@ -208,4 +239,26 @@ class RoutingDeviceTransport(
         host: String, port: Int, path: String, useHttps: Boolean,
         headers: Map<String, String>, timeoutMs: Int
     ): ProbeOutcome = pick(host).httpGet(host, port, path, useHttps, headers, timeoutMs)
+}
+
+/** Bridges a [DeviceTransport] into the socket/UDP injection points of vendor clients,
+ *  so protocol traffic (RouterOS binary API, SNMP, SSH) actually flows over the selected
+ *  transport instead of only passing a preflight gate. */
+object TransportSockets {
+    fun tcpConnector(transport: DeviceTransport): (String, Int, Boolean) -> Socket =
+        { host, port, useTls ->
+            transport.openSocket(host, port, useTls)
+                ?: throw java.io.IOException("Transport ${transport.kind} cannot provide a TCP stream socket")
+        }
+
+    fun udpExchange(transport: DeviceTransport): com.example.noc.adapters.UdpPacketExchange =
+        com.example.noc.adapters.UdpPacketExchange { host, port, payload, timeoutMs ->
+            when (val out = kotlinx.coroutines.runBlocking {
+                transport.udpExchange(host, port, payload, timeoutMs)
+            }) {
+                is ProbeOutcome.UdpReplied -> out.bytes
+                is ProbeOutcome.TcpConnected -> ByteArray(0)
+                is ProbeOutcome.Failed -> throw java.io.IOException("UDP via ${transport.kind} failed: ${out.state} ${out.reason}")
+            }
+        }
 }

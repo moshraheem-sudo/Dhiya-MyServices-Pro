@@ -46,7 +46,14 @@ class NocMonitoringWorker(
                 (it.userConfiguredIntervalMinutes ?: 0) >= 15
         } ?: return Result.success() // Schedule disabled or removed; complete gracefully
 
-        val coordinator = LiveNetworkProbeCoordinator(repo)
+        val coordinator = LiveNetworkProbeCoordinator(
+            persistentRepo = repo,
+            transport = com.example.noc.transport.RoutingDeviceTransport(
+                direct = com.example.noc.transport.DirectDeviceTransport(),
+                relay = com.example.noc.transport.DisabledRelayTransport(),
+                isOnTargetLan = { true } // worker runs on-device; RoutingDeviceTransport still guards private/loopback hosts
+            )
+        )
         val outcome = coordinator.triggerCoordinatorSweep(profile.companyId)
         return if (outcome.isSuccess) {
             Result.success()

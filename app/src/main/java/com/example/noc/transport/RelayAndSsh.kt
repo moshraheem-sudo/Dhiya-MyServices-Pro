@@ -94,18 +94,64 @@ class HttpRelayDeviceTransport(
 
 /** WS mux prepared as interface posture; delegates to HTTP fallback until operator broker exists. */
 class WsRelayDeviceTransport(
-    private val httpFallback: HttpRelayDeviceTransport = HttpRelayDeviceTransport()
+    private val httpFallback: HttpRelayDeviceTransport = HttpRelayDeviceTransport(),
+    /** wss:// or ws:// URL of the operator-owned relay mux. Blank = WS unavailable, HTTP fallback only. */
+    private val wsUrl: String = "",
+    private val tokenProvider: () -> String = { "" },
+    private val client: okhttp3.OkHttpClient = okhttp3.OkHttpClient()
 ) : DeviceTransport {
     override val kind: TransportKind = TransportKind.RELAY_WS
+
+    /** One request/response over a short-lived WebSocket: send JSON op, await first text reply. */
+    private suspend fun wsRequest(json: String, timeoutMs: Int): String? {
+        if (wsUrl.isBlank()) return null
+        val token = tokenProvider()
+        if (token.isBlank()) return null
+        val reply = kotlinx.coroutines.CompletableDeferred<String?>()
+        val request = okhttp3.Request.Builder().url(wsUrl)
+            .header("Authorization", "Bearer $token").build()
+        val ws = client.newWebSocket(request, object : okhttp3.WebSocketListener() {
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                if (!reply.isCompleted) reply.complete(text)
+            }
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+                if (!reply.isCompleted) reply.complete(null)
+            }
+        })
+        return try {
+            ws.send(json)
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMs.toLong()) { reply.await() }
+        } catch (e: Exception) { null } finally { ws.close(1000, null) }
+    }
+
     override suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int): ProbeOutcome {
+        val start = System.currentTimeMillis()
+        val reply = wsRequest("{\"op\":\"ping\",\"host\":\"$host\",\"port\":$port}", timeoutMs)
+        if (reply != null && reply.contains("\"pong\"")) {
+            return ProbeOutcome.TcpConnected(System.currentTimeMillis() - start)
+        }
+        if (reply != null) return ProbeOutcome.Failed(ConnectivityState.UNREACHABLE, "WS relay target unreachable", System.currentTimeMillis() - start)
+        // WS unavailable/failed: fall back to configured HTTP relay (original-app behaviour).
         val r = httpFallback.tcpConnect(host, port, timeoutMs)
         return if (r.state == ConnectivityState.UNSUPPORTED) ProbeOutcome.Failed(
             ConnectivityState.UNSUPPORTED,
             "WS relay mux not configured; HTTP fallback also unconfigured. Production remote blocked.", r.latencyMs
         ) else r
     }
-    override suspend fun udpExchange(host: String, port: Int, payload: ByteArray, timeoutMs: Int): ProbeOutcome =
-        httpFallback.udpExchange(host, port, payload, timeoutMs)
+    override suspend fun udpExchange(host: String, port: Int, payload: ByteArray, timeoutMs: Int): ProbeOutcome {
+        val start = System.currentTimeMillis()
+        val b64 = java.util.Base64.getEncoder().encodeToString(payload)
+        val reply = wsRequest("{\"op\":\"udp\",\"host\":\"$host\",\"port\":$port,\"data\":\"$b64\"}", timeoutMs)
+        if (reply != null) {
+            val m = Regex("\"data\"\\s*:\\s*\"([^\"]*)\"").find(reply)
+            if (m != null) {
+                val bytes = runCatching { java.util.Base64.getDecoder().decode(m.groupValues[1]) }.getOrNull()
+                if (bytes != null) return ProbeOutcome.UdpReplied(bytes, System.currentTimeMillis() - start)
+            }
+            return ProbeOutcome.Failed(ConnectivityState.UNREACHABLE, "WS relay udp reply malformed", System.currentTimeMillis() - start)
+        }
+        return httpFallback.udpExchange(host, port, payload, timeoutMs)
+    }
     override suspend fun httpGet(
         host: String, port: Int, path: String, useHttps: Boolean,
         headers: Map<String, String>, timeoutMs: Int

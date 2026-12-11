@@ -42,7 +42,9 @@ class NocPhase7ATest {
         assertFalse(OutageAssessment.assess(ConnectivityState.UNMEASURED, 5, true).isPhysicalOutageConfirmed)
         assertFalse(OutageAssessment.assess(ConnectivityState.UNREACHABLE, 1, true).isPhysicalOutageConfirmed)
         assertFalse(OutageAssessment.assess(ConnectivityState.UNREACHABLE, 3, false).isPhysicalOutageConfirmed)
-        assertTrue(OutageAssessment.assess(ConnectivityState.UNREACHABLE, 2, true).isPhysicalOutageConfirmed)
+        // 7B.1: repetition alone never confirms; corroboration required.
+        assertFalse(OutageAssessment.assess(ConnectivityState.UNREACHABLE, 9, true).isPhysicalOutageConfirmed)
+        assertTrue(OutageAssessment.assess(ConnectivityState.UNREACHABLE, 2, true, corroboratedByParentOrAgent = true).isPhysicalOutageConfirmed)
     }
 
     @Test fun disabledAndUnconfiguredRelaysFailClosed() = runTest {

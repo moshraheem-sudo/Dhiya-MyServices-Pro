@@ -26,7 +26,10 @@ class JSchReadOnlySshExecutor(
     private val pinnedFingerprints: Map<String, String> = emptyMap(),
     private val connectTimeoutMs: Int = 8000,
     private val execTimeoutMs: Int = 15000,
-    private val maxOutputBytes: Int = 256 * 1024
+    private val maxOutputBytes: Int = 256 * 1024,
+    /** Optional transport-backed socket provider: when set, the SSH TCP connection itself
+     *  is opened through the selected [DeviceTransport] (7B.1), not a direct socket. */
+    private val socketProvider: ((String, Int) -> java.net.Socket)? = null
 ) : ReadOnlySshExecutor {
 
     companion object {
@@ -55,6 +58,14 @@ class JSchReadOnlySshExecutor(
                 session = s
                 s.setPassword(secret)
                 s.timeout = execTimeoutMs
+                if (socketProvider != null) {
+                    val provider = socketProvider
+                    s.setSocketFactory(object : com.jcraft.jsch.SocketFactory {
+                        override fun createSocket(h: String?, p: Int) = provider(h ?: host, p)
+                        override fun getInputStream(socket: java.net.Socket) = socket.getInputStream()
+                        override fun getOutputStream(socket: java.net.Socket) = socket.getOutputStream()
+                    })
+                }
                 s.setConfig("StrictHostKeyChecking", "yes")
                 s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
                 // Host-key verification via pinned fingerprint repository.

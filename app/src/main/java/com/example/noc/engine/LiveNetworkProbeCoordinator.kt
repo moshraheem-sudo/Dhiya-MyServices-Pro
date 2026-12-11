@@ -85,14 +85,26 @@ data class NodeProbeOutcome(
  */
 class LiveNetworkProbeCoordinator(
     private val persistentRepo: PersistentNocRepository,
-    private val restClient: MikroTikRestTransportChannel = MikroTikRestTransportChannel(),
-    private val binaryPlainClient: MikroTikBinaryApiChannel = MikroTikBinaryApiChannel(MikroTikProtocolKind.BINARY_API_8728),
-    private val binaryTlsClient: MikroTikBinaryApiChannel = MikroTikBinaryApiChannel(MikroTikProtocolKind.BINARY_API_TLS_8729),
-    private val snmpClient: RealSnmpClient = RealSnmpClient(),
-    private val retryPolicy: ProbeRetryPolicy = ProbeRetryPolicy(),
-    /** Phase 7B: when non-null, actual probes are gated/routed through this transport first. */
+    /** Phase 7B/7B.1: when non-null, protocol traffic flows over this transport:
+     *  RouterOS binary API via its socket, SNMP via its UDP exchange, SSH via its socket
+     *  (not merely a preflight gate). Null preserves legacy direct clients. */
     private val transport: DeviceTransport? = null,
     private val routeVerified: () -> Boolean = { false },
+    private val restClient: MikroTikRestTransportChannel = MikroTikRestTransportChannel(),
+    private val binaryPlainClient: MikroTikBinaryApiChannel = MikroTikBinaryApiChannel(
+        MikroTikProtocolKind.BINARY_API_8728,
+        socketConnector = transport?.let { com.example.noc.transport.TransportSockets.tcpConnector(it) }
+            ?: com.example.noc.adapters.MikroTikChannelsDefaultSocket
+    ),
+    private val binaryTlsClient: MikroTikBinaryApiChannel = MikroTikBinaryApiChannel(
+        MikroTikProtocolKind.BINARY_API_TLS_8729,
+        socketConnector = transport?.let { com.example.noc.transport.TransportSockets.tcpConnector(it) }
+            ?: com.example.noc.adapters.MikroTikChannelsDefaultSocket
+    ),
+    private val snmpClient: RealSnmpClient = transport?.let {
+        RealSnmpClient(udpExchange = com.example.noc.transport.TransportSockets.udpExchange(it))
+    } ?: RealSnmpClient(),
+    private val retryPolicy: ProbeRetryPolicy = ProbeRetryPolicy(),
     private val lanProber: suspend (String) -> ProbeResult = { host -> NetworkProbeHelper.probeHost(host) }
 ) : ProbeSchedulerContract {
 

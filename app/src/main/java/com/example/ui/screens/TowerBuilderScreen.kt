@@ -381,7 +381,7 @@ private fun TowerAzimuthRadarCanvas(
         drawLine(Color(0xFF284266), Offset(cx, cy - radius), Offset(cx, cy + radius), strokeWidth = 1.5f)
 
         sectors.forEach { sec ->
-            val startAngle = sec.azimuthDeg.toFloat() - 90f - 25f
+            val startAngle = com.example.noc.engine.TowerAzimuth.normDeg(sec.azimuthDeg.toDouble()).toFloat() - 90f - 25f
             drawArc(
                 color = Color(0x4D10B981),
                 startAngle = startAngle,
@@ -392,7 +392,7 @@ private fun TowerAzimuthRadarCanvas(
             )
         }
         placements.filter { it.azimuthDeg > 0 }.forEach { plc ->
-            val rad = ((plc.azimuthDeg - 90) * PI / 180.0)
+            val rad = ((com.example.noc.engine.TowerAzimuth.normDeg(plc.azimuthDeg.toDouble()) - 90) * PI / 180.0)
             val ex = cx + (radius * 0.88f * cos(rad)).toFloat()
             val ey = cy + (radius * 0.88f * sin(rad)).toFloat()
             val color = if (plc.wirelessRole == WirelessLinkRole.MASTER || plc.wirelessRole == WirelessLinkRole.SLAVE) AmberWarning else CyanPrimary
