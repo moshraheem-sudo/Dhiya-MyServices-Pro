@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FabPosition
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -54,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -136,8 +138,20 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val prefs by prefsRepo.preferencesFlow.collectAsStateWithLifecycle(initialValue = UserUiPreferences())
-            val authUser by remember { Firebase.auth.authStateFlow() }
-                .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+            // Phase 7C.1 session fix: FirebaseAuth restores the persisted user
+            // asynchronously on cold start. Previously the UI used
+            // `currentUser` (null until restore finishes) as the initial value,
+            // so a signed-in owner briefly saw the login screen after
+            // force-stop/relaunch. `authResolved` flips only on the first real
+            // auth-state emission; until then we show a neutral loading state
+            // instead of the AuthScreen. Guest entry is unaffected.
+            var authResolved by remember { mutableStateOf(Firebase.auth.currentUser != null) }
+            val authUser by produceState(initialValue = Firebase.auth.currentUser) {
+                Firebase.auth.authStateFlow().collect { emitted ->
+                    value = emitted
+                    authResolved = true
+                }
+            }
             var guestModeActive by rememberSaveable { mutableStateOf(false) }
             val appScope = rememberCoroutineScope()
 
@@ -147,7 +161,15 @@ class MainActivity : ComponentActivity() {
 
             MyServicesProTheme(prefs = prefs) {
                 val user = authUser
-                if (user == null && !guestModeActive) {
+                if (!authResolved && user == null && !guestModeActive) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(text = "جارٍ استعادة الجلسة…")
+                        }
+                    }
+                } else if (user == null && !guestModeActive) {
                     AuthScreen(
                         currentThemeMode = prefs.themeMode,
                         onChangeThemeMode = { mode -> appScope.launch { prefsRepo.updateThemeMode(mode) } },

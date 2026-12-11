@@ -109,6 +109,7 @@ import com.example.noc.repository.NocLocalEngine
 import com.example.noc.repository.PersistentNocRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -139,10 +140,14 @@ class MainErpViewModel(
     val guestStore: GuestLocalStore? = if (isGuestMode) GuestLocalStore() else null,
     private val persistentNocRepo: PersistentNocRepository? = null,
     private val lanMonitor: LanReachabilityMonitor? = null,
+    // Phase 7C.1: hot-swappable operator relay (disabled by default — identical
+    // fail-closed behavior to the previous hardcoded DisabledRelayTransport).
+    private val relayTransport: com.example.noc.transport.ConfigurableRelayTransport =
+        com.example.noc.transport.ConfigurableRelayTransport(),
     // Phase 7B.1/7B.2: single selected transport shared by coordinator + OLT delegate probe.
     private val routingTransport: com.example.noc.transport.RoutingDeviceTransport = com.example.noc.transport.RoutingDeviceTransport(
         direct = com.example.noc.transport.DirectDeviceTransport(),
-        relay = com.example.noc.transport.DisabledRelayTransport(),
+        relay = relayTransport,
         isOnTargetLan = {
             lanMonitor?.reachability?.value?.mode ==
                 com.example.noc.contracts.TransportMode.DIRECT_LAN
@@ -164,6 +169,10 @@ class MainErpViewModel(
     private val _uiState = MutableStateFlow(MainErpUiState(isGuestMode = isGuestMode))
     val uiState: StateFlow<MainErpUiState> = _uiState.asStateFlow()
 
+    // Phase 7C.1: declared before init{} — startRelayStatusLoop() launches on
+    // Dispatchers.Main.immediate, which can run inline during construction.
+    private val relayTracker = com.example.noc.transport.RelayConnectionTracker()
+
     val nocEngine = NocLocalEngine()
     private val _nocWorkspaceMode = MutableStateFlow(
         if (persistentNocRepo != null) NocWorkspaceMode.LIVE_PERSISTENT else NocWorkspaceMode.SYNTHETIC_DEMO
@@ -177,6 +186,8 @@ class MainErpViewModel(
     init {
         // Phase 7B.4: purge legacy plaintext CPE credential keys from DataStore (one-time, idempotent).
         viewModelScope.launch { runCatching { prefsRepo.purgeLegacyPlaintextCpeCredentials() } }
+        // Phase 7C.1: wire persisted relay settings into the shared transport + heartbeat status.
+        startRelayStatusLoop()
         lanMonitor?.startObserving { computeTargetSubnets(_uiState.value) }
         if (persistentNocRepo != null) {
             viewModelScope.launch {
@@ -233,6 +244,121 @@ class MainErpViewModel(
     override fun onCleared() {
         lanMonitor?.stopObserving()
         super.onCleared()
+    }
+
+    // ------------------------------------------------------------------
+    // Phase 7C.1: operator relay status (heartbeat-driven, token never exposed)
+    // ------------------------------------------------------------------
+    private fun publishRelayStatus() {
+        _uiState.update { cur ->
+            cur.copy(
+                relayConnState = relayTracker.state,
+                relayLastHeartbeatMs = relayTracker.lastOkAtMs,
+                relayTokenExpiresAtMs = relayTracker.tokenExpiresAtMs,
+                relayConsecutiveFailures = relayTracker.consecutiveFailures
+            )
+        }
+    }
+
+    private fun startRelayStatusLoop() {
+        var lastKey = ""
+        viewModelScope.launch {
+            prefsRepo.preferencesFlow.collect { prefs ->
+                val key = "${prefs.relayEnabled}|${prefs.relayBaseUrl}|${prefs.relayWsUrl}|${prefs.relayTokenCipher}"
+                if (key != lastKey) {
+                    lastKey = key
+                    val token = runCatching { prefsRepo.decryptRelayToken(prefs.relayTokenCipher) }.getOrDefault("")
+                    relayTransport.config = com.example.noc.transport.RelayEndpointConfig(
+                        enabled = prefs.relayEnabled,
+                        baseUrl = prefs.relayBaseUrl,
+                        wsUrl = prefs.relayWsUrl,
+                        token = token
+                    )
+                    relayTracker.reset()
+                    relayTracker.onConfig(relayTransport.config.isConfigured(), System.currentTimeMillis())
+                    publishRelayStatus()
+                }
+            }
+        }
+        viewModelScope.launch { relayHeartbeatLoop() }
+    }
+
+    private suspend fun relayAttemptOnce() {
+        val now = System.currentTimeMillis()
+        try {
+            val (outcome, json) = relayTransport.heartbeat()
+            when (outcome.state) {
+                com.example.noc.transport.ConnectivityState.MEASURED ->
+                    relayTracker.onSuccess(now, json?.optLong("expiresAtMs", 0L) ?: 0L)
+                com.example.noc.transport.ConnectivityState.AUTH_FAILED -> relayTracker.onUnauthorized()
+                com.example.noc.transport.ConnectivityState.UNSUPPORTED -> relayTracker.onConfig(false, now)
+                else -> relayTracker.onFailure(now)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            // A malformed broker URL or transport bug must degrade to
+            // DISCONNECTED, never crash the process from the heartbeat loop.
+            relayTracker.onFailure(now)
+        }
+        publishRelayStatus()
+    }
+
+    private suspend fun relayHeartbeatLoop() {
+        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+            if (!relayTransport.config.isConfigured()) {
+                relayTracker.onConfig(false, System.currentTimeMillis())
+                publishRelayStatus()
+                kotlinx.coroutines.delay(2_000)
+                continue
+            }
+            relayTracker.onConfig(true, System.currentTimeMillis())
+            publishRelayStatus()
+            relayAttemptOnce()
+            val failures = relayTracker.consecutiveFailures
+            val backoffMs = if (failures == 0) 30_000L
+                else minOf(10_000L * (1L shl minOf(failures - 1, 5)), 300_000L)
+            var remaining = backoffMs
+            while (remaining > 0 && kotlinx.coroutines.currentCoroutineContext().isActive) {
+                val slice = minOf(remaining, 5_000L)
+                kotlinx.coroutines.delay(slice)
+                remaining -= slice
+                relayTracker.tick(System.currentTimeMillis())
+                publishRelayStatus()
+            }
+        }
+    }
+
+    fun updateRelaySettings(enabled: Boolean, baseUrl: String, wsUrl: String) {
+        viewModelScope.launch { runCatching { prefsRepo.updateRelaySettings(enabled, baseUrl, wsUrl) } }
+    }
+
+    fun updateRelayToken(plainToken: String) {
+        viewModelScope.launch { runCatching { prefsRepo.updateRelayToken(plainToken) } }
+    }
+
+    /** One immediate heartbeat attempt (Settings "Test connection"). Refreshes
+     *  the transport config from persisted settings first (save-then-test race-free). */
+    fun testRelayConnection() {
+        viewModelScope.launch {
+            runCatching {
+                val p = prefsRepo.preferencesFlow.first()
+                relayTransport.config = com.example.noc.transport.RelayEndpointConfig(
+                    enabled = p.relayEnabled,
+                    baseUrl = p.relayBaseUrl,
+                    wsUrl = p.relayWsUrl,
+                    token = prefsRepo.decryptRelayToken(p.relayTokenCipher)
+                )
+            }
+            if (!relayTransport.config.isConfigured()) {
+                relayTracker.onConfig(false, System.currentTimeMillis())
+                publishRelayStatus()
+                return@launch
+            }
+            relayTracker.onConfig(true, System.currentTimeMillis())
+            publishRelayStatus()
+            relayAttemptOnce()
+        }
     }
 
     private fun computeTargetSubnets(state: MainErpUiState): List<String> {

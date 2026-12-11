@@ -11,6 +11,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -40,9 +41,13 @@ class HttpRelayDeviceTransport(
         val b = base() ?: return blocked(path) to null
         val token = tokenProvider()
             ?: return ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "Relay token missing", 0) to null
+        // A hand-typed malformed broker URL must fail soft, never throw
+        // (Request.Builder.url throws IllegalArgumentException on bad schemes).
+        val url = (b + path).toHttpUrlOrNull()
+            ?: return ProbeOutcome.Failed(ConnectivityState.UNREACHABLE, "Relay broker URL invalid", 0) to null
         val start = System.currentTimeMillis()
         return suspendCancellableCoroutine { cont ->
-            val req = Request.Builder().url(b + path)
+            val req = Request.Builder().url(url)
                 .header("Authorization", "Bearer $token")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
             val c = client.newCall(req)
@@ -95,7 +100,11 @@ class HttpRelayDeviceTransport(
 
     override suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int): ProbeOutcome {
         if (base() == null) return blocked("open")
-        return post("/pipe/open", JSONObject().put("op", "open").put("host", host).put("port", port))
+        // Phase 7C.1: a reachability probe must not leak broker channels —
+        // open then immediately close (broker also reaps idle channels).
+        val (outcome, channelId) = openChannel(host, port)
+        if (channelId != null) closeChannel(channelId)
+        return outcome
     }
     override suspend fun udpExchange(host: String, port: Int, payload: ByteArray, timeoutMs: Int): ProbeOutcome {
         if (base() == null) return blocked("udp")
@@ -149,7 +158,8 @@ class WsRelayDeviceTransport(
         val token = tokenProvider()
         if (token.isBlank()) return null
         val reply = kotlinx.coroutines.CompletableDeferred<String?>()
-        val request = okhttp3.Request.Builder().url(wsUrl)
+        val url = wsUrl.toHttpUrlOrNull() ?: return null
+        val request = okhttp3.Request.Builder().url(url)
             .header("Authorization", "Bearer $token").build()
         val ws = client.newWebSocket(request, object : okhttp3.WebSocketListener() {
             override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
@@ -213,7 +223,8 @@ class WsRelayDeviceTransport(
         val token = tokenProvider()
         if (token.isBlank()) return null
         val socket = WsRelaySocket(host, port)
-        val request = okhttp3.Request.Builder().url(wsUrl).header("Authorization", "Bearer $token").build()
+        val url = wsUrl.toHttpUrlOrNull() ?: return null
+        val request = okhttp3.Request.Builder().url(url).header("Authorization", "Bearer $token").build()
         val ws = client.newWebSocket(request, socket.listener())
         socket.ws = ws
         val openReq = JSONObject().put("op", "open").put("host", host).put("port", port).put("tls", useTls)
@@ -324,6 +335,163 @@ internal class WsRelaySocket(private val targetHost: String, private val targetP
         runCatching { w?.close(1000, null) }
         queue.offer(eofMarker)
     }
+}
+
+/** Remote-relay connection status for UI (Phase 7C.1). Distinct from probe outcomes. */
+enum class RelayConnState(val labelEn: String, val labelAr: String) {
+    UNSUPPORTED("Relay not configured", "المرحّل غير مُعدّ"),
+    DISCONNECTED("Disconnected", "غير متصل"),
+    CONNECTING("Connecting", "جارٍ الاتصال"),
+    CONNECTED("Connected", "متصل"),
+    STALE("Stale — last heartbeat old", "قديم — آخر نبضة منذ زمن"),
+    UNAUTHORIZED("Unauthorized — check gateway token", "غير مصرّح — تحقق من رمز البوابة")
+}
+
+/** Live relay endpoint configuration (Phase 7C.1). Token is held only in memory here. */
+data class RelayEndpointConfig(
+    val enabled: Boolean = false,
+    val baseUrl: String = "",
+    val wsUrl: String = "",
+    val token: String = ""
+) {
+    fun isConfigured(): Boolean =
+        enabled && baseUrl.isNotBlank() && token.isNotBlank() && baseUrl.toHttpUrlOrNull() != null
+}
+
+/**
+ * Pure state machine for relay heartbeat status (Phase 7C.1), separated from
+ * the VM loop for testability. UNAUTHORIZED is sticky until a success or a
+ * configuration reset; CONNECTED decays to STALE purely by age (tick()).
+ */
+class RelayConnectionTracker(private val staleAfterMs: Long = 90_000L) {
+    @Volatile var state: RelayConnState = RelayConnState.UNSUPPORTED; private set
+    @Volatile var lastOkAtMs: Long = 0L; private set
+    @Volatile var tokenExpiresAtMs: Long = 0L; private set
+    @Volatile var consecutiveFailures: Int = 0; private set
+    @Volatile private var everOk: Boolean = false
+
+    fun reset() {
+        everOk = false
+        lastOkAtMs = 0L
+        tokenExpiresAtMs = 0L
+        consecutiveFailures = 0
+        state = RelayConnState.UNSUPPORTED
+    }
+
+    /** Recompute after a config observation. */
+    fun onConfig(configured: Boolean, now: Long): RelayConnState {
+        state = when {
+            !configured -> RelayConnState.UNSUPPORTED
+            state == RelayConnState.UNAUTHORIZED -> RelayConnState.UNAUTHORIZED
+            everOk -> stateAt(now)
+            else -> RelayConnState.CONNECTING
+        }
+        return state
+    }
+
+    fun onSuccess(now: Long, expiresAtMs: Long = 0L) {
+        everOk = true
+        lastOkAtMs = now
+        consecutiveFailures = 0
+        if (expiresAtMs > 0L) tokenExpiresAtMs = expiresAtMs
+        state = RelayConnState.CONNECTED
+    }
+
+    fun onUnauthorized() {
+        consecutiveFailures++
+        state = RelayConnState.UNAUTHORIZED
+    }
+
+    fun onFailure(now: Long) {
+        consecutiveFailures++
+        state = if (!everOk) RelayConnState.DISCONNECTED else stateAt(now)
+    }
+
+    /** Age-based state without a network attempt (CONNECTED -> STALE decay). */
+    fun stateAt(now: Long): RelayConnState = when {
+        state == RelayConnState.UNAUTHORIZED -> RelayConnState.UNAUTHORIZED
+        !everOk -> if (state == RelayConnState.CONNECTING) RelayConnState.CONNECTING
+            else if (state == RelayConnState.UNSUPPORTED) RelayConnState.UNSUPPORTED
+            else RelayConnState.DISCONNECTED
+        now - lastOkAtMs <= staleAfterMs -> RelayConnState.CONNECTED
+        else -> RelayConnState.STALE
+    }
+
+    fun tick(now: Long): RelayConnState {
+        state = stateAt(now)
+        return state
+    }
+}
+
+/**
+ * Relay transport whose endpoint is hot-swapped from persisted settings
+ * (Phase 7C.1). Disabled/unconfigured delegates to [DisabledRelayTransport],
+ * preserving the exact pre-7C.1 fail-closed behavior. Constructed once and
+ * shared by RoutingDeviceTransport for the app lifetime.
+ */
+class ConfigurableRelayTransport(
+    @Volatile var config: RelayEndpointConfig = RelayEndpointConfig()
+) : DeviceTransport {
+    override val kind: TransportKind
+        get() = when {
+            !config.enabled || config.baseUrl.isBlank() -> TransportKind.DISABLED
+            config.wsUrl.isNotBlank() -> TransportKind.RELAY_WS
+            else -> TransportKind.RELAY_HTTP
+        }
+
+    @Volatile private var cachedFor: RelayEndpointConfig? = null
+    @Volatile private var cachedHttp: HttpRelayDeviceTransport? = null
+    @Volatile private var cachedWs: WsRelayDeviceTransport? = null
+
+    private fun http(): HttpRelayDeviceTransport {
+        val c = config
+        if (c != cachedFor || cachedHttp == null) {
+            cachedHttp = HttpRelayDeviceTransport(c.baseUrl, { config.token })
+            cachedWs = WsRelayDeviceTransport(cachedHttp!!, c.wsUrl, { config.token })
+            cachedFor = c
+        }
+        return cachedHttp!!
+    }
+
+    private fun delegate(): DeviceTransport {
+        val c = config
+        if (!c.enabled || c.baseUrl.isBlank()) return DisabledRelayTransport()
+        if (c.wsUrl.isNotBlank()) {
+            http()
+            return cachedWs!!
+        }
+        return http()
+    }
+
+    /** Broker heartbeat (POST /pipe/heartbeat). Outcome MEASURED = broker accepted the gateway token. */
+    suspend fun heartbeat(): Pair<ProbeOutcome, JSONObject?> {
+        val c = config
+        if (!c.enabled || c.baseUrl.isBlank()) {
+            return ProbeOutcome.Failed(
+                ConnectivityState.UNSUPPORTED,
+                "Relay disabled or no broker URL configured.", 0
+            ) to null
+        }
+        if (c.token.isBlank()) {
+            return ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "Relay gateway token missing", 0) to null
+        }
+        return http().postJson("/pipe/heartbeat", JSONObject().put("op", "heartbeat"))
+    }
+
+    override suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int): ProbeOutcome =
+        delegate().tcpConnect(host, port, timeoutMs)
+    override suspend fun udpExchange(host: String, port: Int, payload: ByteArray, timeoutMs: Int): ProbeOutcome =
+        delegate().udpExchange(host, port, payload, timeoutMs)
+    override fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int): java.net.Socket? =
+        delegate().openSocket(host, port, useTls, timeoutMs)
+    override suspend fun httpGet(
+        host: String, port: Int, path: String, useHttps: Boolean,
+        headers: Map<String, String>, timeoutMs: Int
+    ): ProbeOutcome = delegate().httpGet(host, port, path, useHttps, headers, timeoutMs)
+    override suspend fun httpExchange(
+        host: String, port: Int, path: String, useHttps: Boolean,
+        headers: Map<String, String>, basicAuth: String?, timeoutMs: Int
+    ): HttpExchangeOutcome? = delegate().httpExchange(host, port, path, useHttps, headers, basicAuth, timeoutMs)
 }
 
 object ReadOnlyCommandPolicy {

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 7C.1: cleartext HTTP is permitted ONLY to loopback endpoints,
+     so a local-dev operator relay reached via 127.0.0.1 (e.g. through
+     `adb reverse`) works. All other cleartext remains blocked; production
+     relay endpoints must use HTTPS. Direct LAN device access uses raw
+     sockets and is unaffected. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

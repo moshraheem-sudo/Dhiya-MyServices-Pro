@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Notifications
@@ -128,6 +129,12 @@ fun SettingsScreen(
     var endpoint by remember(comp) { mutableStateOf(comp?.providerEndpoint.orEmpty()) }
     var providerUser by remember(comp) { mutableStateOf(comp?.providerUsername.orEmpty()) }
     var providerTestMsg by remember { mutableStateOf<String?>(null) }
+    // Phase 7C.1 relay lab settings. Token input is write-only: the stored
+    // token is Keystore ciphertext and is never shown back.
+    var relayEnabled by remember(prefs.relayEnabled) { mutableStateOf(prefs.relayEnabled) }
+    var relayBaseUrl by remember(prefs.relayBaseUrl) { mutableStateOf(prefs.relayBaseUrl) }
+    var relayWsUrl by remember(prefs.relayWsUrl) { mutableStateOf(prefs.relayWsUrl) }
+    var relayTokenInput by remember { mutableStateOf("") }
     var settingsSearch by remember { mutableStateOf("") }
     val q = settingsSearch.trim().lowercase()
     fun matches(vararg keys: String) = q.isEmpty() || keys.any { it.lowercase().contains(q) }
@@ -645,6 +652,136 @@ fun SettingsScreen(
                             Text(tr("سياسة الخصوصيّة", "Privacy Policy"), modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                             Spacer(modifier = Modifier.width(8.dp))
                             CompactOutlinedButton(text = tr("قراءة", "Read"), onClick = { showPrivacyDialog = true })
+                        }
+                    }
+                }
+
+                // Phase 7C.1: operator relay (lab). Disabled by default; NOTHING
+                // egresses until the owner enables it with their own broker URL+token.
+                if (matches("مرحّل", "بوابة", "relay", "gateway", "broker", "websocket")) {
+                    item { SectionHeader(title = tr("المرحّل عن بُعد (مختبر)", "Remote Relay (Lab)")) }
+                    item {
+                        ErpCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Router, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    tr("حالة الاتصال", "Connection status"),
+                                    modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold
+                                )
+                                val relayState = state.relayConnState
+                                StatusPill(
+                                    text = if (prefs.language == AppLanguage.AR) relayState.labelAr else relayState.labelEn,
+                                    color = when (relayState) {
+                                        com.example.noc.transport.RelayConnState.CONNECTED -> EmeraldSecondary
+                                        com.example.noc.transport.RelayConnState.STALE -> androidx.compose.ui.graphics.Color(0xFFFFC107)
+                                        com.example.noc.transport.RelayConnState.UNAUTHORIZED,
+                                        com.example.noc.transport.RelayConnState.DISCONNECTED -> CoralDanger
+                                        else -> CyanPrimary
+                                    },
+                                    modifier = Modifier.testTag("remote_relay_state")
+                                )
+                            }
+                            if (state.relayLastHeartbeatMs > 0L) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    tr("آخر نبضة ناجحة", "Last successful heartbeat") + ": " + formatDateTime(state.relayLastHeartbeatMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.testTag("remote_relay_last_heartbeat")
+                                )
+                            }
+                            if (state.relayTokenExpiresAtMs > 0L) {
+                                Text(
+                                    tr("انتهاء الرمز", "Token expires") + ": " + formatDateTime(state.relayTokenExpiresAtMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.testTag("remote_relay_expires")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                tr(
+                                    "لا يُفعَّل الإنتاج إلا ببوابة المشغّل الخاصة بك. عند التعطيل يبقى الوصول المباشر فقط (LAN) كما كان.",
+                                    "Production stays off until you enable YOUR operator gateway. When disabled, direct LAN access only — unchanged."
+                                ),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(tr("تفعيل المرحّل", "Enable relay"), modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                                Switch(
+                                    checked = relayEnabled,
+                                    onCheckedChange = { relayEnabled = it },
+                                    modifier = Modifier.testTag("remote_relay_enable")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = relayBaseUrl,
+                                onValueChange = { relayBaseUrl = it },
+                                label = { Text(tr("عنوان البوابة Broker URL", "Broker URL")) },
+                                placeholder = { Text("http://127.0.0.1:8765") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("remote_relay_url")
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = relayWsUrl,
+                                onValueChange = { relayWsUrl = it },
+                                label = { Text(tr("عنوان WebSocket (اختياري)", "WebSocket URL (optional)")) },
+                                placeholder = { Text("ws://127.0.0.1:8766/ws") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("remote_relay_ws_url")
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = relayTokenInput,
+                                onValueChange = { relayTokenInput = it },
+                                label = {
+                                    Text(
+                                        if (prefs.relayTokenCipher.isNotBlank())
+                                            tr("رمز البوابة (محفوظ — اتركه فارغاً للإبقاء)", "Gateway token (saved — leave empty to keep)")
+                                        else tr("رمز البوابة", "Gateway token")
+                                    )
+                                },
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("remote_relay_token")
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CompactButton(
+                                    text = tr("حفظ", "Save"),
+                                    icon = Icons.Filled.Save,
+                                    onClick = {
+                                        viewModel.updateRelaySettings(relayEnabled, relayBaseUrl, relayWsUrl)
+                                        if (relayTokenInput.isNotBlank()) {
+                                            viewModel.updateRelayToken(relayTokenInput)
+                                            relayTokenInput = ""
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("remote_relay_save")
+                                )
+                                CompactOutlinedButton(
+                                    text = tr("اختبار الاتصال", "Test connection"),
+                                    onClick = {
+                                        viewModel.updateRelaySettings(relayEnabled, relayBaseUrl, relayWsUrl)
+                                        if (relayTokenInput.isNotBlank()) {
+                                            viewModel.updateRelayToken(relayTokenInput)
+                                            relayTokenInput = ""
+                                        }
+                                        viewModel.testRelayConnection()
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("remote_relay_test")
+                                )
+                            }
+                            if (prefs.relayTokenCipher.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                CompactOutlinedButton(
+                                    text = tr("مسح رمز البوابة المحفوظ", "Clear saved gateway token"),
+                                    onClick = { viewModel.updateRelayToken("") },
+                                    modifier = Modifier.fillMaxWidth().testTag("remote_relay_clear_token")
+                                )
+                            }
                         }
                     }
                 }

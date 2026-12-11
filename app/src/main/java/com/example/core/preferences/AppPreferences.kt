@@ -7,8 +7,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.noc.security.KeystoreCredentialVault
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
@@ -84,7 +86,14 @@ data class UserUiPreferences(
     val printHeaderTitle: String = "",
     val printFooterMessage: String = "شكراً لاشتراككم معنا - خدمة إنترنت متواصلة",
     val printShowDebtOnReceipt: Boolean = true,
-    val printShowUsernameOnReceipt: Boolean = true
+    val printShowUsernameOnReceipt: Boolean = true,
+    // Phase 7C.1: optional operator relay (disabled by default). The gateway
+    // token is stored ONLY as Keystore ciphertext (relayTokenCipher) — the
+    // plaintext is never persisted, logged, or included in exports.
+    val relayEnabled: Boolean = false,
+    val relayBaseUrl: String = "",
+    val relayWsUrl: String = "",
+    val relayTokenCipher: String = ""
     // Phase 7B.4: legacy plaintext CPE credential strings REMOVED.
     // Subscriber-device credentials now live only as ordered Keystore-encrypted
     // CpeCredentialProfile rows in Room (company-scoped); no defaults are hardcoded.
@@ -122,6 +131,10 @@ class AppPreferencesRepository(
         val PRINT_FOOTER_MESSAGE = stringPreferencesKey("print_footer_message")
         val PRINT_SHOW_DEBT = booleanPreferencesKey("print_show_debt")
         val PRINT_SHOW_USERNAME = booleanPreferencesKey("print_show_username")
+        val RELAY_ENABLED = booleanPreferencesKey("relay_enabled")
+        val RELAY_BASE_URL = stringPreferencesKey("relay_base_url")
+        val RELAY_WS_URL = stringPreferencesKey("relay_ws_url")
+        val RELAY_TOKEN_CIPHER = stringPreferencesKey("relay_token_cipher")
         val CPE_TPLINK = stringPreferencesKey("cpe_tplink_creds")
         val CPE_UBIQUITI = stringPreferencesKey("cpe_ubiquiti_creds")
         val CPE_ONU = stringPreferencesKey("cpe_onu_creds")
@@ -155,6 +168,10 @@ class AppPreferencesRepository(
             printFooterMessage = prefs[Keys.PRINT_FOOTER_MESSAGE] ?: "شكراً لاشتراككم معنا - خدمة إنترنت متواصلة",
             printShowDebtOnReceipt = prefs[Keys.PRINT_SHOW_DEBT] ?: true,
             printShowUsernameOnReceipt = prefs[Keys.PRINT_SHOW_USERNAME] ?: true,
+            relayEnabled = prefs[Keys.RELAY_ENABLED] ?: false,
+            relayBaseUrl = prefs[Keys.RELAY_BASE_URL] ?: "",
+            relayWsUrl = prefs[Keys.RELAY_WS_URL] ?: "",
+            relayTokenCipher = prefs[Keys.RELAY_TOKEN_CIPHER] ?: "",
         )
     }
 
@@ -303,6 +320,36 @@ class AppPreferencesRepository(
     }
 
     /** Phase 7B.4: one-time purge of legacy plaintext CPE keys from DataStore. */
+    /** Phase 7C.1 relay settings (endpoint only; token handled separately, encrypted). */
+    suspend fun updateRelaySettings(enabled: Boolean, baseUrl: String, wsUrl: String) {
+        inMemoryForTesting?.let { flow ->
+            flow.update { it.copy(relayEnabled = enabled, relayBaseUrl = baseUrl.trim(), relayWsUrl = wsUrl.trim()) }
+            return
+        }
+        context.dataStore.edit {
+            it[Keys.RELAY_ENABLED] = enabled
+            it[Keys.RELAY_BASE_URL] = baseUrl.trim()
+            it[Keys.RELAY_WS_URL] = wsUrl.trim()
+        }
+    }
+
+    /** Store the relay gateway token encrypted at rest. Blank clears it. Never logs the value. */
+    suspend fun updateRelayToken(plainToken: String) {
+        val cipher = if (plainToken.isBlank()) "" else KeystoreCredentialVault.encryptSecret(plainToken.trim())
+        inMemoryForTesting?.let { flow ->
+            flow.update { it.copy(relayTokenCipher = cipher) }
+            return
+        }
+        context.dataStore.edit { it[Keys.RELAY_TOKEN_CIPHER] = cipher }
+    }
+
+    fun decryptRelayToken(cipherText: String): String = KeystoreCredentialVault.decryptSecret(cipherText)
+
+    suspend fun relayTokenPlaintext(): String {
+        val cipher = (inMemoryForTesting?.value ?: preferencesFlow.first()).relayTokenCipher
+        return KeystoreCredentialVault.decryptSecret(cipher)
+    }
+
     suspend fun purgeLegacyPlaintextCpeCredentials() {
         inMemoryForTesting?.let { return }
         context.dataStore.edit {

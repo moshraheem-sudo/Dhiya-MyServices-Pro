@@ -172,7 +172,12 @@ data class MainErpUiState(
     val probingDeviceId: String? = null,
     val noc: NocSnapshot = NocSnapshot(),
     /** Phase 7B.5: result of the explicit one-shot CPE/ONT device-info fetch (never contains secrets). */
-    val cpeFetch: com.example.noc.engine.CpeFetchResult = com.example.noc.engine.CpeFetchResult()
+    val cpeFetch: com.example.noc.engine.CpeFetchResult = com.example.noc.engine.CpeFetchResult(),
+    /** Phase 7C.1: operator relay heartbeat status (never contains the gateway token). */
+    val relayConnState: com.example.noc.transport.RelayConnState = com.example.noc.transport.RelayConnState.UNSUPPORTED,
+    val relayLastHeartbeatMs: Long = 0L,
+    val relayTokenExpiresAtMs: Long = 0L,
+    val relayConsecutiveFailures: Int = 0
 ) {
     fun buildAiCompanyContext(): String {
         val compName = if (prefs.allCompaniesCombined) {
