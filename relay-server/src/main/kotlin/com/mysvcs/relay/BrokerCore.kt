@@ -92,7 +92,30 @@ class AuditLog(
 
 enum class DeviceProto { TCP, UDP, HTTP }
 
-data class AuthorizedDevice(val host: String, val port: Int, val proto: DeviceProto) {
+/** Read-only operation types a gateway policy may authorize (Phase 7C.2-C).
+ *  The set is closed on purpose: there is no write operation to authorize. */
+object GatewayOperationTypes {
+    const val ROUTEROS_READ = "routeros_read"
+    const val SNMP_GET = "snmp_get"
+    const val SNMP_WALK = "snmp_walk"
+    const val SSH_READ = "ssh_read"
+    const val CPE_TELEMETRY_READ = "cpe_telemetry_read"
+    const val ONT_OPTICAL_READ = "ont_optical_read"
+    val ALL: Set<String> = setOf(ROUTEROS_READ, SNMP_GET, SNMP_WALK, SSH_READ, CPE_TELEMETRY_READ, ONT_OPTICAL_READ)
+    fun isKnown(op: String): Boolean = op in ALL
+}
+
+data class AuthorizedDevice(
+    val host: String,
+    val port: Int,
+    val proto: DeviceProto,
+    /** Phase 7C.2-C policy identity; empty = derived as host:port by the gateway. */
+    val deviceId: String = "",
+    /** Owning site; empty = inherits the gateway enrollment site. */
+    val siteId: String = "",
+    /** Operations authorized on this device; empty = all read-only types. */
+    val ops: Set<String> = emptySet()
+) {
     fun key(): String = "${normalizeHost(host)}:$port:${proto.name}"
     companion object {
         fun normalizeHost(host: String): String = host.trim().lowercase().trimEnd('.')
@@ -113,8 +136,17 @@ data class GatewayRecord(
     @Volatile var lastActivityMs: Long = 0L,
     /** Phase 7C.2-B: monotonic allowlist version pushed to a linked gateway. */
     @Volatile var configVersion: Long = 1L,
-    val devices: MutableSet<AuthorizedDevice> = ConcurrentHashMap.newKeySet()
+    val devices: MutableSet<AuthorizedDevice> = ConcurrentHashMap.newKeySet(),
+    /** Phase 7C.2-C: versioned company/site/device authorization policy. */
+    @Volatile var siteId: String = "",
+    @Volatile var allowedOps: Set<String> = GatewayOperationTypes.ALL,
+    @Volatile var policyExpiresAtMs: Long = 0L,
+    @Volatile var maxConcurrentOps: Int = 4,
+    @Volatile var opTimeoutMs: Long = 10_000L
 ) {
+    /** Policy version mirrors configVersion (one monotonic version per snapshot). */
+    val policyVersion: Long get() = configVersion
+    fun isPolicyExpired(now: Long): Boolean = policyExpiresAtMs > 0L && now >= policyExpiresAtMs
     fun statusAt(now: Long, staleAfterMs: Long): GatewayStatus {
         val last = maxOf(lastHeartbeatMs, lastActivityMs)
         if (last <= 0L) return GatewayStatus.DISCONNECTED
@@ -132,7 +164,17 @@ class GatewayStore(
     private val byId = ConcurrentHashMap<String, GatewayRecord>()
     private val rng = SecureRandom()
 
-    fun enroll(companyId: String, label: String, devices: List<AuthorizedDevice>, now: Long = System.currentTimeMillis()): Pair<GatewayRecord, String> {
+    fun enroll(
+        companyId: String,
+        label: String,
+        devices: List<AuthorizedDevice>,
+        now: Long = System.currentTimeMillis(),
+        siteId: String = "",
+        allowedOps: Set<String> = GatewayOperationTypes.ALL,
+        policyTtlMs: Long = config.tokenTtlMs,
+        maxConcurrentOps: Int = 4,
+        opTimeoutMs: Long = 10_000L
+    ): Pair<GatewayRecord, String> {
         val tokenBytes = ByteArray(32).also { rng.nextBytes(it) }
         val token = Base64.getUrlEncoder().withoutPadding().encodeToString(tokenBytes)
         val rec = GatewayRecord(
@@ -142,7 +184,12 @@ class GatewayStore(
             tokenHash = sha256Hex(token),
             createdAtMs = now,
             expiresAtMs = now + config.tokenTtlMs,
-            devices = ConcurrentHashMap.newKeySet<AuthorizedDevice>().apply { addAll(devices) }
+            devices = ConcurrentHashMap.newKeySet<AuthorizedDevice>().apply { addAll(devices) },
+            siteId = siteId.trim(),
+            allowedOps = allowedOps.filter { GatewayOperationTypes.isKnown(it) }.toSet().ifEmpty { GatewayOperationTypes.ALL },
+            policyExpiresAtMs = now + policyTtlMs.coerceAtLeast(1L),
+            maxConcurrentOps = maxConcurrentOps.coerceIn(1, 16),
+            opTimeoutMs = opTimeoutMs.coerceIn(1_000L, 60_000L)
         )
         byTokenHash[rec.tokenHash] = rec
         byId[rec.gatewayId] = rec
@@ -175,17 +222,44 @@ class GatewayStore(
 
     fun addDevice(gatewayId: String, device: AuthorizedDevice): Boolean {
         val rec = byId[gatewayId] ?: return false
-        if (rec.devices.add(device)) rec.configVersion++
+        // Re-adding the same host:port:proto replaces its policy entry (one entry per key).
+        rec.devices.removeIf { it.key() == device.key() }
+        rec.devices.add(device)
+        rec.configVersion++
         audit.log(rec.gatewayId, rec.companyId, "device-add", "${device.host}:${device.port}/${device.proto}", "ok")
         return true
     }
 
     fun removeDevice(gatewayId: String, device: AuthorizedDevice): Boolean {
         val rec = byId[gatewayId] ?: return false
-        val removed = rec.devices.remove(device)
+        val removed = rec.devices.removeIf { it.key() == device.key() }
         if (removed) rec.configVersion++
         audit.log(rec.gatewayId, rec.companyId, "device-remove", "${device.host}:${device.port}/${device.proto}", if (removed) "ok" else "noop")
         return true
+    }
+
+    /** Phase 7C.2-C: update the versioned authorization policy; null fields keep current values.
+     *  Returns the record, or null when the gateway is unknown. Bumps the version and
+     *  refreshes the policy expiry window (policyTtlMs from now, default: current window). */
+    fun updatePolicy(
+        gatewayId: String,
+        now: Long = System.currentTimeMillis(),
+        siteId: String? = null,
+        allowedOps: Set<String>? = null,
+        maxConcurrentOps: Int? = null,
+        opTimeoutMs: Long? = null,
+        policyTtlMs: Long? = null
+    ): GatewayRecord? {
+        val rec = byId[gatewayId] ?: return null
+        if (siteId != null) rec.siteId = siteId.trim()
+        if (allowedOps != null) rec.allowedOps = allowedOps.filter { GatewayOperationTypes.isKnown(it) }.toSet().ifEmpty { GatewayOperationTypes.ALL }
+        if (maxConcurrentOps != null) rec.maxConcurrentOps = maxConcurrentOps.coerceIn(1, 16)
+        if (opTimeoutMs != null) rec.opTimeoutMs = opTimeoutMs.coerceIn(1_000L, 60_000L)
+        val ttl = policyTtlMs?.coerceAtLeast(1L) ?: (rec.policyExpiresAtMs - now).coerceAtLeast(1L)
+        rec.policyExpiresAtMs = now + ttl
+        rec.configVersion++
+        audit.log(rec.gatewayId, rec.companyId, "policy-update", "site=${rec.siteId}", "ok", "v=${rec.configVersion} ops=${rec.allowedOps.size}")
+        return rec
     }
 
     fun isAuthorized(rec: GatewayRecord, host: String, port: Int, proto: DeviceProto): Boolean =
@@ -266,7 +340,10 @@ class GatewayLinkRegistry(private val audit: AuditLog) {
                     JsonMini.objJson(
                         "host" to JsonMini.strField(dev.host),
                         "port" to dev.port.toString(),
-                        "proto" to JsonMini.strField(dev.proto.name.lowercase())
+                        "proto" to JsonMini.strField(dev.proto.name.lowercase()),
+                        "deviceId" to JsonMini.strField(dev.deviceId),
+                        "siteId" to JsonMini.strField(dev.siteId),
+                        "ops" to "[${dev.ops.sorted().joinToString(",") { JsonMini.strField(it) }}]"
                     )
                 }
             return JsonMini.objJson(
@@ -276,6 +353,12 @@ class GatewayLinkRegistry(private val audit: AuditLog) {
                 "label" to JsonMini.strField(rec.label),
                 "configVersion" to rec.configVersion.toString(),
                 "expiresAtMs" to rec.expiresAtMs.toString(),
+                "siteId" to JsonMini.strField(rec.siteId),
+                "policyVersion" to rec.policyVersion.toString(),
+                "policyExpiresAtMs" to rec.policyExpiresAtMs.toString(),
+                "allowedOps" to "[${rec.allowedOps.sorted().joinToString(",") { JsonMini.strField(it) }}]",
+                "maxConcurrentOps" to rec.maxConcurrentOps.toString(),
+                "opTimeoutMs" to rec.opTimeoutMs.toString(),
                 "devices" to "[$devs]"
             )
         }

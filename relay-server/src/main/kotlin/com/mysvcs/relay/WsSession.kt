@@ -228,6 +228,13 @@ object WsSession {
                                     "serverTimeMs" to now.toString()
                                 ))
                             }
+                            "operation-result" -> {
+                                // Phase 7C.2-C: gateway reports a dispatched operation outcome.
+                                // Audit identifiers + outcome only — never result payloads.
+                                val reqId = JsonMini.str(body, "requestId") ?: "-"
+                                val result = JsonMini.str(body, "result") ?: "-"
+                                audit.log(gw.gatewayId, gw.companyId, "gateway-operation", reqId.take(36), result.take(24))
+                            }
                             "config-request" -> link.send(GatewayLinkRegistry.configFrame(gw))
                             "hello" -> { /* duplicate hello on a live link: re-send config */
                                 link.send(GatewayLinkRegistry.configFrame(gw))

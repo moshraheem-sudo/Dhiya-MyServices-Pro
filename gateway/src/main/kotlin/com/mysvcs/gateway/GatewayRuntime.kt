@@ -42,7 +42,10 @@ class GatewayRuntime(
         val connectTimeoutMs: Long = 10_000L,
         /** TLS context for wss:// (verified by default). Null = JVM defaults. */
         val sslContext: SSLContext? = null,
-        val clientVersion: String = "7C.2-B"
+        val clientVersion: String = "7C.2-C",
+        /** Phase 7C.2-C read-only operation handlers (lab fixtures in this phase;
+         *  empty = authorized requests return HANDLER_UNAVAILABLE). */
+        val operationHandlers: Map<OperationType, OperationHandler> = emptyMap()
     )
 
     val tracker = GatewayLinkTracker(
@@ -50,6 +53,22 @@ class GatewayRuntime(
         staleAfterMs = config.staleAfterMs,
         maxConfigAgeMs = config.maxConfigAgeMs
     )
+
+    /** Phase 7C.2-C: authorization gate over the broker-pushed policy.
+     *  Dispatches only while the link is usable; every denial happens here,
+     *  before any handler (network access) runs. */
+    val operationDispatcher: OperationDispatcher = OperationDispatcher(
+        policyProvider = { tracker.config?.toPolicy() },
+        linkUsableProvider = { tracker.isUsable(System.currentTimeMillis()) },
+        handlers = config.operationHandlers,
+        maxPolicyAgeMs = config.maxConfigAgeMs
+    )
+
+    /** Authorize + dispatch one typed read-only operation request. */
+    fun dispatchOperation(request: OperationRequest): OperationResult = operationDispatcher.dispatch(request)
+
+    /** Current broker-pushed authorization policy, or null before first config. */
+    fun policySnapshot(): GatewayPolicy? = tracker.config?.toPolicy()
 
     @Volatile
     var finished: Boolean = false
@@ -84,6 +103,7 @@ class GatewayRuntime(
 
     fun stop() {
         stopped = true
+        operationDispatcher.shutdown()
         tracker.onStopped()
         notifyStatus(GatewayLinkState.STOPPED)
         closeSocket()
@@ -348,6 +368,18 @@ class GatewayRuntime(
                 }
                 notifyStatus(tracker.state)
             }
+            "operation-request" -> {
+                val req = parseOperationRequestFrame(body)
+                val result: OperationResult = if (req == null) {
+                    OperationResult.Denied(GatewayJson.str(body, "requestId") ?: "-", DenyReason.INVALID_PARAMS, "malformed")
+                } else {
+                    dispatchOperation(req)
+                }
+                try {
+                    ws?.sendText(result.toFrameJson(), true)
+                } catch (_: Exception) {
+                }
+            }
             "revoke" -> {
                 tracker.onRevoked()
                 notifyStatus(GatewayLinkState.REVOKED)
@@ -362,6 +394,9 @@ class GatewayRuntime(
     private fun parseConfigSnapshot(body: Map<String, Any?>): GatewayConfigSnapshot? {
         val gatewayId = GatewayJson.str(body, "gatewayId") ?: return null
         val companyId = GatewayJson.str(body, "companyId") ?: return null
+        fun opsOf(v: Any?): Set<String> =
+            (v as? List<*>)?.mapNotNull { (it as? String)?.trim()?.lowercase()?.takeIf { s -> OperationType.fromWire(s) != null } }?.toSet()
+                ?: emptySet()
         val devicesRaw = body["devices"] as? List<*> ?: emptyList<Any?>()
         val devices = devicesRaw.mapNotNull { item ->
             val d = GatewayJson.asObject(item) ?: return@mapNotNull null
@@ -369,7 +404,12 @@ class GatewayRuntime(
             val port = GatewayJson.long(d, "port").toInt()
             if (port !in 1..65535) return@mapNotNull null
             val proto = GatewayJson.str(d, "proto") ?: "tcp"
-            GatewayDevice(host, port, proto.lowercase())
+            GatewayDevice(
+                host, port, proto.lowercase(),
+                deviceId = GatewayJson.str(d, "deviceId") ?: "",
+                siteId = GatewayJson.str(d, "siteId") ?: "",
+                ops = opsOf(d["ops"])
+            )
         }
         return GatewayConfigSnapshot(
             gatewayId = gatewayId,
@@ -378,7 +418,12 @@ class GatewayRuntime(
             configVersion = GatewayJson.long(body, "configVersion", 1L),
             expiresAtMs = GatewayJson.long(body, "expiresAtMs"),
             devices = devices,
-            appliedAtMs = System.currentTimeMillis()
+            appliedAtMs = System.currentTimeMillis(),
+            siteId = GatewayJson.str(body, "siteId") ?: "",
+            policyExpiresAtMs = GatewayJson.long(body, "policyExpiresAtMs"),
+            allowedOps = opsOf(body["allowedOps"]),
+            maxConcurrentOps = GatewayJson.long(body, "maxConcurrentOps", 4L).toInt().coerceIn(1, 16),
+            opTimeoutMs = GatewayJson.long(body, "opTimeoutMs", 10_000L).coerceAtLeast(1L)
         )
     }
 }

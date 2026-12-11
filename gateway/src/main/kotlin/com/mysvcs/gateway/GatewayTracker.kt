@@ -12,7 +12,17 @@ enum class GatewayLinkState {
     UNAUTHORIZED, REVOKED, UNCONFIGURED, CONFIG_STALE, CONFIG_REJECTED, STOPPED
 }
 
-data class GatewayDevice(val host: String, val port: Int, val proto: String)
+data class GatewayDevice(
+    val host: String,
+    val port: Int,
+    val proto: String,
+    /** Phase 7C.2-C; empty = derived host:port when a policy is built. */
+    val deviceId: String = "",
+    /** Phase 7C.2-C; empty = inherits the gateway site. */
+    val siteId: String = "",
+    /** Phase 7C.2-C wire operation names; empty = all read-only types. */
+    val ops: Set<String> = emptySet()
+)
 
 data class GatewayConfigSnapshot(
     val gatewayId: String,
@@ -21,7 +31,13 @@ data class GatewayConfigSnapshot(
     val configVersion: Long,
     val expiresAtMs: Long,
     val devices: List<GatewayDevice>,
-    val appliedAtMs: Long
+    val appliedAtMs: Long,
+    /** Phase 7C.2-C authorization policy fields (broker-pushed, versioned with configVersion). */
+    val siteId: String = "",
+    val policyExpiresAtMs: Long = 0L,
+    val allowedOps: Set<String> = emptySet(),
+    val maxConcurrentOps: Int = 4,
+    val opTimeoutMs: Long = 10_000L
 )
 
 enum class ConfigApplyResult { APPLIED, IGNORED_STALE_VERSION, REJECTED_COMPANY }

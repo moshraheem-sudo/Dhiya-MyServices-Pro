@@ -146,7 +146,20 @@ class RelayBroker(val config: BrokerConfig) {
                     ?: return sendJson(ex, 400, errJson("companyId required"))
                 val label = JsonMini.str(body, "label") ?: ""
                 val devices = parseDevices(body["devices"]) ?: return sendJson(ex, 400, errJson("bad devices"))
-                val (rec, token) = store.enroll(companyId, label, devices)
+                val siteId = JsonMini.str(body, "siteId") ?: ""
+                val allowedOps = if (body.containsKey("allowedOps")) parseOps(body["allowedOps"]) ?: return sendJson(ex, 400, errJson("bad allowedOps")) else null
+                val policyTtlMs = if (body.containsKey("policyTtlMs")) JsonMini.long(body, "policyTtlMs") else config.tokenTtlMs
+                if (policyTtlMs <= 0L) return sendJson(ex, 400, errJson("bad policyTtlMs"))
+                val maxConcurrentOps = if (body.containsKey("maxConcurrentOps")) JsonMini.int(body, "maxConcurrentOps") else 4
+                val opTimeoutMs = if (body.containsKey("opTimeoutMs")) JsonMini.long(body, "opTimeoutMs") else 10_000L
+                val (rec, token) = store.enroll(
+                    companyId, label, devices,
+                    siteId = siteId,
+                    allowedOps = allowedOps ?: GatewayOperationTypes.ALL,
+                    policyTtlMs = policyTtlMs,
+                    maxConcurrentOps = maxConcurrentOps,
+                    opTimeoutMs = opTimeoutMs
+                )
                 sendJson(ex, 201, JsonMini.objJson(
                     "gatewayId" to JsonMini.strField(rec.gatewayId),
                     "token" to JsonMini.strField(token),
@@ -167,6 +180,26 @@ class RelayBroker(val config: BrokerConfig) {
                 }
                 sendJson(ex, if (existed) 200 else 404, "{\"ok\":$existed}")
             }
+            "/admin/policy" -> {
+                if (ex.requestMethod != "POST") return sendJson(ex, 405, errJson("method not allowed"))
+                val body = readJson(ex) ?: return sendJson(ex, 400, errJson("bad json"))
+                val gid = JsonMini.str(body, "gatewayId") ?: return sendJson(ex, 400, errJson("gatewayId required"))
+                val allowedOps = if (body.containsKey("allowedOps")) parseOps(body["allowedOps"]) ?: return sendJson(ex, 400, errJson("bad allowedOps")) else null
+                val rec = store.updatePolicy(
+                    gid,
+                    siteId = JsonMini.str(body, "siteId"),
+                    allowedOps = allowedOps,
+                    maxConcurrentOps = if (body.containsKey("maxConcurrentOps")) JsonMini.int(body, "maxConcurrentOps") else null,
+                    opTimeoutMs = if (body.containsKey("opTimeoutMs")) JsonMini.long(body, "opTimeoutMs") else null,
+                    policyTtlMs = if (body.containsKey("policyTtlMs")) JsonMini.long(body, "policyTtlMs") else null
+                ) ?: return sendJson(ex, 404, errJson("unknown gateway"))
+                val pushed = gatewayLinks.pushConfig(rec)
+                sendJson(ex, 200, JsonMini.objJson(
+                    "ok" to "true",
+                    "policyVersion" to rec.policyVersion.toString(),
+                    "pushed" to pushed.toString()
+                ))
+            }
             "/admin/status" -> {
                 if (ex.requestMethod != "GET") return sendJson(ex, 405, errJson("method not allowed"))
                 val now = System.currentTimeMillis()
@@ -178,6 +211,10 @@ class RelayBroker(val config: BrokerConfig) {
                         "status" to JsonMini.strField(rec.statusAt(now, config.staleAfterMs).name),
                         "lastHeartbeatMs" to rec.lastHeartbeatMs.toString(),
                         "expiresAtMs" to rec.expiresAtMs.toString(),
+                        "siteId" to JsonMini.strField(rec.siteId),
+                        "policyVersion" to rec.policyVersion.toString(),
+                        "policyExpiresAtMs" to rec.policyExpiresAtMs.toString(),
+                        "policyExpired" to rec.isPolicyExpired(now).toString(),
                         "channels" to registry.countFor(rec.gatewayId).toString(),
                         "devices" to rec.devices.size.toString()
                     )
@@ -199,6 +236,14 @@ class RelayBroker(val config: BrokerConfig) {
 
     private fun handlePipe(ex: HttpExchange, path: String) {
         val now = System.currentTimeMillis()
+        // Phase 7C.2-C role separation: a gateway-role credential may only use the
+        // gateway link (hello/heartbeat/config/operation frames). It must never
+        // drive the application pipe (device channels) with the same token.
+        val role = ex.requestHeaders.getFirst("X-Mysvcs-Role")
+        if (role != null && role.equals("gateway", ignoreCase = true)) {
+            audit.log(null, null, "pipe-role", path, "denied", "gateway-role-on-app-pipe")
+            return sendJson(ex, 403, errJson("gateway role forbidden on application pipe"))
+        }
         val gw = store.authenticate(bearer(ex), now)
         if (gw == null) {
             audit.log(null, null, "pipe-auth", path, "denied")
@@ -497,7 +542,24 @@ class RelayBroker(val config: BrokerConfig) {
             "http" -> DeviceProto.HTTP
             else -> return null
         }
-        return AuthorizedDevice(host, port, proto)
+        val deviceId = JsonMini.str(obj, "deviceId") ?: ""
+        val siteId = JsonMini.str(obj, "siteId") ?: ""
+        val opsRaw = obj["ops"]
+        val ops = if (opsRaw == null) emptySet()
+        else (opsRaw as? List<*>)?.mapNotNull { (it as? String)?.lowercase() }?.toSet()
+            ?: return null
+        if (ops.any { !GatewayOperationTypes.isKnown(it) }) return null
+        if (deviceId.length > 128 || siteId.length > 128) return null
+        return AuthorizedDevice(host, port, proto, deviceId, siteId, ops)
+    }
+
+    /** Parse an ops allowlist; null = malformed, empty set = caller default (all). */
+    private fun parseOps(v: Any?): Set<String>? {
+        if (v == null) return null
+        val arr = v as? List<*> ?: return null
+        val out = arr.mapNotNull { (it as? String)?.trim()?.lowercase()?.takeIf { s -> GatewayOperationTypes.isKnown(s) } }.toSet()
+        if (out.size != arr.size) return null // unknown operation names rejected, never silently dropped
+        return out
     }
 
     private fun parseDevices(v: Any?): List<AuthorizedDevice>? {

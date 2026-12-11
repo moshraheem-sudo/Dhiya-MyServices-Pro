@@ -302,3 +302,57 @@ forwarding yet):
   token rejected at handshake; **wss loopback** with a keytool-generated
   lab PKCS12 (broker TLS + gateway truststore). No device traffic is
   forwarded; §9 steps 7C.2-C+ remain future work.
+
+## 12. Phase 7C.2-C implementation status (authorization & operation contract)
+
+Per instruction, 7C.2-C delivers the authorization/operation contract
+**before** any device dialing (the §9 "edge dialing parity" step moves to
+a later phase). No arbitrary TCP forwarding, no real devices contacted.
+
+- **Versioned policy (broker-owned):** enrollment and `POST /admin/policy`
+  carry `siteId`, `allowedOps` (closed read-only set: `routeros_read`,
+  `snmp_get`, `snmp_walk`, `ssh_read`, `cpe_telemetry_read`,
+  `ont_optical_read` — unknown names rejected with 400),
+  `policyTtlMs`, `maxConcurrentOps` (1–16), `opTimeoutMs` (1–60s).
+  Policy version = config version; updates bump it, refresh the policy
+  expiry window, and push a new config frame to the linked gateway.
+  Per-device policy (`deviceId`, `siteId`, `ops`) rides the existing
+  device allowlist entries additively; re-adding a host:port:proto
+  replaces its policy entry. `/admin/status` exposes policy state.
+- **Gateway contract (`GatewayOperations.kt`):** sealed typed params per
+  operation (RouterOS read path with traversal/control rejection, SNMP
+  OID format + walk caps, SSH **named reading key only** — arbitrary
+  commands are unrepresentable), `OperationRequest` with identity,
+  single-use nonce, validity window (≤5 min TTL, ≤60s clock skew),
+  origin, protocol version. `OperationDispatcher` authorizes against the
+  pushed policy — gateway/company/site match, device exists and belongs
+  to the gateway site, operation allowed at gateway **and** device
+  scope, policy unexpired and policy age within bounds, link usable,
+  origin must be APP — then enforces replay protection (nonce recorded
+  only when accepted for dispatch) and resource limits (policy
+  concurrency refused **before** the nonce is burned; handler bounded
+  by the policy timeout on a daemon executor). Every denial returns
+  before any handler runs. Authorized-but-unhandled operations return
+  `HANDLER_UNAVAILABLE` (real protocol handlers are a later phase).
+- **Role separation:** a gateway-role credential on the application HTTP
+  pipe gets 403 (`X-Mysvcs-Role: gateway` check in `handlePipe`);
+  application ops on a gateway link are refused (`unknown-gateway-op`);
+  gateway-originated operation requests are denied
+  (`ORIGIN_NOT_ALLOWED`); `operation-result` frames are audited by
+  request id + outcome only, never payloads.
+- **Verification:** `GatewayContractTest` 11/11 — all six read operations
+  succeed through synthetic handlers; foreign-company, foreign-gateway,
+  foreign-site (request- and device-side), expired-policy, stale-policy,
+  no-policy, unauthorized-operation (gateway- and device-scope), unknown
+  device, replayed nonce, expired/skewed request, gateway-origin, and
+  invalid-params (bad OID, path traversal, arbitrary SSH command,
+  params/type mismatch) all deny with handler counters at zero;
+  concurrency limit refuses pre-handler; policy timeout bounds a slow
+  handler; live in-process broker enrollment + `/admin/policy` +
+  device-policy update drive real dispatch decisions. `GatewayPolicyBrokerTest`
+  6/6 — config frames carry policy fields, policy update bumps/pushes v2,
+  unknown ops rejected (400) at enroll and policy update, gateway role
+  403 on app pipe (app role still 200), gateway link refuses app ops and
+  audits operation results without payloads, status exposes policy.
+  Suites: gateway 19/19, relay-server 27/27. No Android changes → no APK
+  rebuild. Insecure TLS remains lab-only (`--insecure-lab-tls`, unchanged).
