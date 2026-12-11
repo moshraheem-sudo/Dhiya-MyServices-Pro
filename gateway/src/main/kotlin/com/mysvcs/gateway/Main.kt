@@ -21,10 +21,13 @@ import javax.net.ssl.TrustManagerFactory
  *           [--tls-store trust.p12] [--tls-pass-env GW_TLS_PASS]
  *           [--insecure-lab-tls]            (lab only: trust any cert)
  *
- * The gateway dials OUT to the operator broker only. It forwards no
- * device traffic yet; it proves identity, connection, heartbeat,
- * config sync, expiry/revocation handling and bounded reconnect.
- * Tokens are never printed.
+ * The gateway dials OUT to the operator broker only; authorized
+ * read-only operations (7C.2-C contract) dispatch to the 7C.2-D.1
+ * RouterOS/SNMP handlers below when credentials are configured.
+ * Secrets come from environment variables only and are never printed:
+ *   [--snmp-community-env GW_SNMP_COMMUNITY]
+ *   [--routeros-user <username>] [--routeros-pass-env GW_ROS_PASS]
+ * (RouterOS TLS 8729 reuses --tls-store/--insecure-lab-tls context.)
  */
 fun main(args: Array<String>) {
     val opts = parseArgs(args)
@@ -52,6 +55,28 @@ fun main(args: Array<String>) {
     }
 
     val sslContext = buildSslContext(opts)
+    val runtimeRef = java.util.concurrent.atomic.AtomicReference<GatewayRuntime>()
+    val resolver = DeviceEndpointResolver { deviceId -> runtimeRef.get()?.policySnapshot()?.device(deviceId) }
+    fun envProvider(envName: String?): (() -> CharArray)? =
+        envName?.let { name ->
+            val v = System.getenv(name).orEmpty()
+            if (v.isBlank()) {
+                println("WARNING: env $name is unset/blank; corresponding device handler disabled.")
+                null
+            } else {
+                { v.toCharArray() }
+            }
+        }
+    val deviceHandlers = GatewayDeviceDrivers.readOnlyHandlers(
+        resolver = resolver,
+        snmpCommunityProvider = envProvider(opts["snmp-community-env"]),
+        routerOsUsername = opts["routeros-user"] ?: "",
+        routerOsPasswordProvider = envProvider(opts["routeros-pass-env"]),
+        routerOsSslContext = sslContext
+    )
+    if (deviceHandlers.isNotEmpty()) {
+        println("device handlers registered: ${deviceHandlers.keys.map { it.wire }.sorted()}")
+    }
     lateinit var runtime: GatewayRuntime
     runtime = GatewayRuntime(
         GatewayRuntime.GatewayRuntimeConfig(
@@ -66,11 +91,13 @@ fun main(args: Array<String>) {
             reconnectBaseMs = opts["reconnect-base-ms"]?.toLongOrNull() ?: 1_000L,
             reconnectCapMs = opts["reconnect-cap-ms"]?.toLongOrNull() ?: 60_000L,
             maxReconnectAttempts = opts["max-reconnects"]?.toIntOrNull() ?: 0,
-            sslContext = sslContext
+            sslContext = sslContext,
+            operationHandlers = deviceHandlers
         )
     ) { state ->
         println("[gateway ${System.currentTimeMillis()}] status=$state configVersion=${runtime.configSnapshot()?.configVersion ?: "-"}")
     }
+    runtimeRef.set(runtime)
 
     val latch = CountDownLatch(1)
     Runtime.getRuntime().addShutdownHook(Thread {

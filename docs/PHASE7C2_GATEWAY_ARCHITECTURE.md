@@ -356,3 +356,60 @@ a later phase). No arbitrary TCP forwarding, no real devices contacted.
   audits operation results without payloads, status exposes policy.
   Suites: gateway 19/19, relay-server 27/27. No Android changes → no APK
   rebuild. Insecure TLS remains lab-only (`--insecure-lab-tls`, unchanged).
+
+## 13. Phase 7C.2-D.1 implementation status (RouterOS & SNMP drivers)
+
+Read-only protocol handlers behind the 7C.2-C dispatcher gate
+(`GatewayDeviceDrivers.kt`); no other operation types gain handlers yet.
+
+- **SNMPv2c (`SnmpReadHandler`):** minimal BER codec; only GetRequest /
+  GetNextRequest PDUs are constructible (no SET exists in the code).
+  Community is a per-call `CharArray` provider result, converted for the
+  packet build and zero-filled afterwards; never logged. Responses are
+  verified (PDU type, community, request-id, error-status) before their
+  varbinds become readings (`value`/`oid` for GET; `count` + `<i>.oid`/
+  `<i>.value` for WALK, stopping outside the root subtree or at
+  endOfMibView; a mid-walk timeout returns the partial walk). The UDP
+  transport slices receives against a deadline and checks thread
+  interruption, so dispatcher cancellation is prompt. SNMPv3/USM is NOT
+  implemented at the gateway yet (the Android app driver has it; gateway
+  v3 is a recorded gap below).
+- **RouterOS binary API (`RouterOsReadHandler`):** mirrors the app
+  driver's framing (length-prefixed words, `!re`/`!done`/`!trap`
+  sentences); sends ONLY `<path>/print` (+ optional validated `?query`)
+  sentences. Login supports single-stage and the legacy MD5
+  challenge-response second stage. Port 8729 selects TLS (context
+  injectable; Main reuses the broker `--tls-store` context or the
+  lab-only `--insecure-lab-tls`). Password arrives as a wiped-after-use
+  `CharArray` provider result; failures surface only as fixed codes
+  (`auth-failed`, `trap`, `fatal`, `timeout`, `transport-eof`,
+  `connect-failed`, `cancelled`, `unconfigured`, …) via
+  `DriverFailureException`, which the dispatcher maps to the FAILED
+  detail without exception messages.
+- **Authorization preserved:** handlers resolve the device endpoint from
+  the live pushed policy (`DeviceEndpointResolver` over
+  `policySnapshot()`), verify device proto (SNMP=udp, RouterOS=tcp),
+  and run only after dispatcher policy/company/site/device/op checks —
+  unauthorized requests never open a socket (fixture-verified).
+  Timeouts: handler socket/UDP budgets are independent constants;
+  the dispatcher's policy `opTimeoutMs` still bounds the overall
+  result via future cancellation (the handler does not receive the
+  policy deadline directly — recorded gap).
+- **CLI wiring (`Main`):** `--snmp-community-env NAME`,
+  `--routeros-user NAME`, `--routeros-pass-env NAME` register handlers
+  (warn-and-disable when env is unset; secrets never printed).
+- **Verification:** `GatewayDriverTest` 10/10 against loopback fixtures
+  — a UDP SNMP agent (community-checked, GET/GETNEXT over real BER):
+  GET success + provider-array wipe, WALK subtree collection, wrong
+  community ⇒ sanitized timeout, unauthorized ⇒ denied with zero
+  packets, interrupt ⇒ prompt `cancelled`. A scripted TCP RouterOS
+  server: single-stage login + `/print` success, legacy MD5 challenge
+  verified server-side, auth-failure/trap ⇒ sanitized codes (no
+  password/message leakage in results), unauthorized ⇒ denied with
+  zero connects, silent server ⇒ bounded timeout. Suites: gateway
+  29/29, relay-server 27/27. No Android changes → no APK rebuild.
+- **Remaining gaps:** SNMPv3 (USM auth/priv) at the gateway; RouterOS
+  REST transport (binary API only here); per-request deadline
+  propagation into handlers; credential custody beyond env/file
+  (no OS keystore on the gateway host yet); no live-device verification
+  (synthetic fixtures only, per instruction).

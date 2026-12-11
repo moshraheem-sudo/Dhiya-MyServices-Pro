@@ -249,6 +249,12 @@ fun interface OperationHandler {
     fun execute(request: OperationRequest): Map<String, String>
 }
 
+/** Driver failure with a sanitized, fixed-vocabulary code (never carries
+ *  credentials, device payloads or exception messages). The dispatcher
+ *  surfaces [code] as the FAILED detail; any other exception type is
+ *  reported by class name only. */
+class DriverFailureException(val code: String) : Exception(code)
+
 /**
  * Edge authorization + dispatch gate. Authorization runs first and denies
  * before any handler (network access) is touched. The handler runs on a
@@ -322,7 +328,9 @@ class OperationDispatcher(
                 future.cancel(true)
                 OperationResult.TimedOut(request.requestId, request.operation, policy.opTimeoutMs)
             } catch (e: Exception) {
-                OperationResult.Failed(request.requestId, (e.cause ?: e).javaClass.simpleName)
+                val cause = e.cause ?: e
+                val detail = (cause as? DriverFailureException)?.code ?: cause.javaClass.simpleName
+                OperationResult.Failed(request.requestId, detail)
             }
         } finally {
             inFlight.decrementAndGet()
