@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MoreTime
@@ -22,6 +24,8 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -51,7 +55,6 @@ import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.ErpCard
 import com.example.ui.components.ErpTopBar
 import com.example.ui.components.NumberTextField
-import com.example.ui.components.StatusPill
 import com.example.ui.navigation.AppRoutes
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CyanPrimary
@@ -81,7 +84,49 @@ fun SubscriberWorkspaceScreen(
             ErpTopBar(
                 title = subscriber?.fullName ?: tr("ملف المشترك الموحد", "Subscriber Workspace"),
                 subtitle = subscriber?.let { "${it.username} · ${it.packageName}" } ?: tr("سجل غير متاح", "Unavailable"),
-                onBack = onBack
+                onBack = onBack,
+                // Phase 7D.1: reference toolbar copy/print actions (existing workspace PDF handler).
+                actions = {
+                    if (subscriber != null) {
+                        IconButton(
+                            onClick = { copySubscriberSummary(context, subscriber, state.prefs.language) },
+                            modifier = Modifier.testTag("workspace_copy_btn")
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = tr("نسخ", "Copy"))
+                        }
+                        IconButton(
+                            onClick = {
+                                val nocNow = state.noc
+                                val subBinding = nocNow.subscriberBindings.firstOrNull { it.subscriberId == subscriber.id }
+                                val subSession = nocNow.sessions.firstOrNull {
+                                    it.subscriberId == subscriber.id || it.username.equals(subscriber.username, ignoreCase = true)
+                                }
+                                val subAssoc = nocNow.subscriberAssociations.firstOrNull { it.subscriberId == subscriber.id }
+                                val subSite = nocNow.sites.firstOrNull { it.id == (subBinding?.siteId ?: subSession?.siteId ?: subAssoc?.siteId) }
+                                val subSector = nocNow.sectors.firstOrNull { it.id == (subBinding?.sectorId ?: subSession?.sectorId ?: subAssoc?.sectorId) }
+                                val pdf = ExportPrintHelper.generateDocumentPdf(
+                                    context = context,
+                                    fileName = "workspace_${subscriber.username}",
+                                    title = "Subscriber Workspace - ${subscriber.fullName}",
+                                    subtitle = "${subscriber.username} | ${subscriber.packageName}",
+                                    lines = listOf(
+                                        "Status" to subscriber.status,
+                                        "Expiry" to formatDate(subscriber.expiryDateMillis),
+                                        "Debt" to formatIqd(subscriber.debtAmount),
+                                        "Credit" to formatIqd(subscriber.creditBalance),
+                                        "Tower/Sector" to (subSite?.name ?: subSector?.name ?: "Unbound")
+                                    ),
+                                    footer = state.activeCompany?.name ?: "MyServices Pro",
+                                    paperSize = state.prefs.paperSize
+                                )
+                                ExportPrintHelper.printPdfFile(context, subscriber.fullName, pdf)
+                            },
+                            modifier = Modifier.testTag("workspace_print_btn")
+                        ) {
+                            Icon(Icons.Filled.Print, contentDescription = tr("طباعة", "Print"))
+                        }
+                    }
+                }
             )
         }
     ) { padding ->
@@ -179,104 +224,132 @@ fun SubscriberWorkspaceScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Account, Subscription Status & Direct Lifecycle Actions
+            // 1. Phase 7D.1 reference layout: green summary, debt, quick actions,
+            //    expandable connection info, device info, primary renewal.
+            //    Existing finance/topology/incidents sections below are unchanged.
             item {
-                ErpCard(modifier = Modifier.fillMaxWidth().testTag("workspace_account_card"), accentColor = CyanPrimary) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(subscriber.fullName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("${subscriber.username} · ${subscriber.phone} · ${subscriber.area ?: "—"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        StatusPill(text = subscriber.status, color = subscriberStatusColor(subscriber.status))
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StatusPill(
-                            text = if (subscriber.online) tr("متصل", "Online") else tr("منقطع", "Offline"),
-                            color = if (subscriber.online) EmeraldSecondary else AmberWarning
-                        )
-                        if (assoc != null) {
-                            StatusPill(
-                                text = tr("الارتباط: ${assoc.status.labelAr}", "Assoc: ${assoc.status.labelEn}"),
-                                color = associationStatusColor(assoc.status)
+                SubscriberSummaryCard(
+                    subscriber = subscriber,
+                    assocStatus = assoc?.status,
+                    modifier = Modifier.testTag("workspace_account_card")
+                )
+            }
+
+            item {
+                SubscriberDebtCard(
+                    subscriber = subscriber,
+                    canManageDebt = state.rolePermissions.canCollectDebt || state.rolePermissions.canManageFinance,
+                    onPay = { financeMode = "PAY" },
+                    onReminder = { sendSubscriberDebtReminder(context, state, viewModel, subscriber) },
+                    onAddDebt = { financeMode = "ADD_DEBT" },
+                    modifier = Modifier.testTag("workspace_debt_card"),
+                    payTag = "workspace_debt_pay_btn",
+                    reminderTag = "workspace_debt_reminder_btn",
+                    addTag = "workspace_debt_add_btn"
+                )
+            }
+
+            item {
+                SubscriberQuickActionsRow(
+                    extendEnabled = state.rolePermissions.canRenewSubscribers,
+                    onExtend = { showExtendDialog = true },
+                    // Editor lives in the subscribers list screen (form redesign is 7D.3).
+                    onEdit = { onNavigate(AppRoutes.SUBSCRIBERS) },
+                    suspended = subscriber.status == SubscriberStatus.SUSPENDED.name,
+                    toggleEnabled = state.rolePermissions.canRenewSubscribers,
+                    onToggleSuspend = {
+                        val next = if (subscriber.status == SubscriberStatus.SUSPENDED.name) SubscriberStatus.ACTIVE else SubscriberStatus.SUSPENDED
+                        viewModel.updateSubscriberPricingOrStatus(subscriber.id, status = next, online = next == SubscriberStatus.ACTIVE)
+                    },
+                    online = subscriber.online,
+                    disconnectEnabled = subscriber.online && state.rolePermissions.canRenewSubscribers,
+                    onDisconnect = { viewModel.updateSubscriberPricingOrStatus(subscriber.id, online = false) },
+                    moreActions = listOf(
+                        SubscriberMoreAction(tr("اتصال", "Call"), Icons.Filled.Call) {
+                            NetworkProbeHelper.dialPhone(context, subscriber.phone)
+                        },
+                        SubscriberMoreAction(tr("واتساب", "WhatsApp"), Icons.Filled.Send) {
+                            val msg = "مرحباً ${subscriber.fullName}، اشتراكك ${subscriber.packageName} ينتهي ${formatDate(subscriber.expiryDateMillis)}."
+                            NetworkProbeHelper.openWhatsApp(context, subscriber.phone, msg)
+                            viewModel.logMessage(subscriber.companyId, MessageChannel.WHATSAPP, subscriber.fullName, subscriber.phone, "تواصل سريع", msg)
+                        },
+                        SubscriberMoreAction(tr("الموقع", "Map"), Icons.Filled.LocationOn) {
+                            NetworkProbeHelper.openLocationInMaps(context, subscriber.latitude ?: 33.3152, subscriber.longitude ?: 44.3661, subscriber.fullName)
+                        },
+                        SubscriberMoreAction("PDF", Icons.Filled.PictureAsPdf) {
+                            val pdf = ExportPrintHelper.generateDocumentPdf(
+                                context = context,
+                                fileName = "workspace_${subscriber.username}",
+                                title = "Subscriber Workspace - ${subscriber.fullName}",
+                                subtitle = "${subscriber.username} | ${subscriber.packageName}",
+                                lines = listOf(
+                                    "Status" to subscriber.status,
+                                    "Expiry" to formatDate(subscriber.expiryDateMillis),
+                                    "Debt" to formatIqd(subscriber.debtAmount),
+                                    "Credit" to formatIqd(subscriber.creditBalance),
+                                    "Tower/Sector" to (boundSite?.name ?: boundSector?.name ?: "Unbound")
+                                ),
+                                footer = state.activeCompany?.name ?: "MyServices Pro",
+                                paperSize = state.prefs.paperSize
                             )
+                            ExportPrintHelper.printPdfFile(context, subscriber.fullName, pdf)
                         }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (state.rolePermissions.canRenewSubscribers) {
-                            val pkg = state.packages.firstOrNull { it.id == subscriber.packageId } ?: state.packages.firstOrNull()
-                            if (pkg != null) {
-                                CompactButton(
-                                    text = tr("تجديد فوري", "Quick Renew"),
-                                    icon = Icons.Filled.Autorenew,
-                                    onClick = {
-                                        viewModel.renewSubscriber(
-                                            subscriber = subscriber,
-                                            pkg = pkg,
-                                            paymentMode = PaymentMode.CASH,
-                                            paidAmount = subscriber.effectiveRenewalPrice(pkg.sellingPrice),
-                                            startAfterExpiry = false
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("workspace_quick_renew_btn")
-                                )
-                            }
-                            CompactOutlinedButton(
-                                text = tr("تمديد", "Extend"),
-                                icon = Icons.Filled.MoreTime,
-                                onClick = { showExtendDialog = true },
-                                modifier = Modifier.testTag("workspace_extend_btn")
-                            )
-                            CompactOutlinedButton(
-                                text = if (subscriber.status == SubscriberStatus.SUSPENDED.name) tr("تفعيل", "Enable") else tr("إيقاف", "Suspend"),
-                                onClick = {
-                                    val next = if (subscriber.status == SubscriberStatus.SUSPENDED.name) SubscriberStatus.ACTIVE else SubscriberStatus.SUSPENDED
-                                    viewModel.updateSubscriberPricingOrStatus(subscriber.id, status = next, online = next == SubscriberStatus.ACTIVE)
-                                },
-                                modifier = Modifier.testTag("workspace_toggle_status_btn")
-                            )
-                        }
-                        CompactOutlinedButton(
-                            text = tr("اتصال", "Call"),
-                            icon = Icons.Filled.Call,
-                            onClick = { NetworkProbeHelper.dialPhone(context, subscriber.phone) }
-                        )
-                        CompactOutlinedButton(
-                            text = tr("واتساب", "WhatsApp"),
-                            icon = Icons.Filled.Send,
+                    ),
+                    modifier = Modifier.testTag("workspace_quick_actions_row"),
+                    extendTag = "workspace_extend_btn",
+                    editTag = "workspace_quick_edit_btn",
+                    toggleTag = "workspace_toggle_status_btn",
+                    disconnectTag = "workspace_disconnect_btn",
+                    moreTag = "workspace_more_btn"
+                )
+            }
+
+            item {
+                SubscriberConnectionInfoCard(
+                    subscriber = subscriber,
+                    session = session,
+                    modifier = Modifier.testTag("workspace_connection_info_card")
+                )
+            }
+
+            item {
+                val linkedCpe = cpeDevices.firstOrNull()
+                SubscriberDeviceInfoCard(
+                    deviceName = linkedCpe?.name ?: assoc?.cpeDeviceName,
+                    deviceModel = subscriber.deviceModel ?: linkedCpe?.model?.ifBlank { null },
+                    ipAddress = linkedCpe?.ipAddress?.ifBlank { null }
+                        ?: session?.framedIpAddress?.ifBlank { null }
+                        ?: subscriber.ipAddress,
+                    sectorName = boundSector?.name ?: subscriber.sector,
+                    reachable = linkedCpe?.online ?: boundNode?.rawReachable,
+                    signalText = linkedCpe?.let { "${it.signalDbm} dBm" },
+                    onRefresh = if (boundNode != null && state.rolePermissions.canRunNetworkProbes) {
+                        { viewModel.nocProbeNodeLan(boundNode) }
+                    } else null,
+                    onConfigure = { showBindDialog = true },
+                    modifier = Modifier.testTag("workspace_device_info_card"),
+                    configureTag = "workspace_device_config_btn",
+                    refreshTag = "workspace_device_refresh_btn"
+                )
+            }
+
+            item {
+                if (state.rolePermissions.canRenewSubscribers) {
+                    val pkg = state.packages.firstOrNull { it.id == subscriber.packageId } ?: state.packages.firstOrNull()
+                    if (pkg != null) {
+                        CompactButton(
+                            text = tr("تجديد الاشتراك", "Renew Subscription"),
+                            icon = Icons.Filled.Autorenew,
                             onClick = {
-                                val msg = "مرحباً ${subscriber.fullName}، اشتراكك ${subscriber.packageName} ينتهي ${formatDate(subscriber.expiryDateMillis)}."
-                                NetworkProbeHelper.openWhatsApp(context, subscriber.phone, msg)
-                                viewModel.logMessage(subscriber.companyId, MessageChannel.WHATSAPP, subscriber.fullName, subscriber.phone, "تواصل سريع", msg)
-                            }
-                        )
-                        CompactOutlinedButton(
-                            text = tr("الموقع", "Map"),
-                            icon = Icons.Filled.LocationOn,
-                            onClick = { NetworkProbeHelper.openLocationInMaps(context, subscriber.latitude ?: 33.3152, subscriber.longitude ?: 44.3661, subscriber.fullName) }
-                        )
-                        CompactOutlinedButton(
-                            text = "PDF",
-                            icon = Icons.Filled.PictureAsPdf,
-                            onClick = {
-                                val pdf = ExportPrintHelper.generateDocumentPdf(
-                                    context = context,
-                                    fileName = "workspace_${subscriber.username}",
-                                    title = "Subscriber Workspace - ${subscriber.fullName}",
-                                    subtitle = "${subscriber.username} | ${subscriber.packageName}",
-                                    lines = listOf(
-                                        "Status" to subscriber.status,
-                                        "Expiry" to formatDate(subscriber.expiryDateMillis),
-                                        "Debt" to formatIqd(subscriber.debtAmount),
-                                        "Credit" to formatIqd(subscriber.creditBalance),
-                                        "Tower/Sector" to (boundSite?.name ?: boundSector?.name ?: "Unbound")
-                                    ),
-                                    footer = state.activeCompany?.name ?: "MyServices Pro",
-                                    paperSize = state.prefs.paperSize
+                                viewModel.renewSubscriber(
+                                    subscriber = subscriber,
+                                    pkg = pkg,
+                                    paymentMode = PaymentMode.CASH,
+                                    paidAmount = subscriber.effectiveRenewalPrice(pkg.sellingPrice),
+                                    startAfterExpiry = false
                                 )
-                                ExportPrintHelper.printPdfFile(context, subscriber.fullName, pdf)
-                            }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("workspace_quick_renew_btn")
                         )
                     }
                 }

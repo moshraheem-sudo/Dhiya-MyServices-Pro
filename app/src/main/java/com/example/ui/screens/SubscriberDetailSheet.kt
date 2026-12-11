@@ -16,11 +16,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MoreTime
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -34,7 +35,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,7 +70,6 @@ import com.example.ui.components.CompactButton
 import com.example.ui.components.CompactOutlinedButton
 import com.example.ui.components.ErpCard
 import com.example.ui.components.NumberTextField
-import com.example.ui.components.StatusPill
 import com.example.ui.components.TinyButtonPadding
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CoralDanger
@@ -152,49 +151,132 @@ fun SubscriberDetailContent(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Phase 7D.1: reference toolbar (back / copy / print) shared print handler.
+        val printStatement: () -> Unit = {
+            val pdf = ExportPrintHelper.generateDocumentPdf(
+                context = context,
+                fileName = "statement_${subscriber.username}",
+                title = "Account Statement - ${subscriber.fullName}",
+                subtitle = "${subscriber.username} | ${subscriber.packageName}",
+                lines = listOf(
+                    "Status" to subscriber.status,
+                    "Expiry" to formatDate(subscriber.expiryDateMillis),
+                    "Debt" to formatIqd(subscriber.debtAmount),
+                    "Credit" to formatIqd(subscriber.creditBalance),
+                    "Fixed Price" to formatIqd(subscriber.fixedPrice)
+                ),
+                footer = state.activeCompany?.name ?: "MyServices Pro",
+                paperSize = state.prefs.paperSize
+            )
+            ExportPrintHelper.printPdfFile(context, "كشف حساب ${subscriber.fullName}", pdf)
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(subscriber.fullName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("${subscriber.username} · ${subscriber.phone}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(onClick = onClose, modifier = Modifier.testTag("subscriber_detail_back_btn")) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = tr("رجوع", "Back"))
             }
-            IconButton(onClick = onEdit) {
-                Icon(Icons.Filled.Edit, contentDescription = tr("تعديل", "Edit"))
+            Text(
+                text = tr("تفاصيل المشترك", "Subscriber Details"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = { copySubscriberSummary(context, subscriber, state.prefs.language) },
+                modifier = Modifier.testTag("subscriber_detail_copy_btn")
+            ) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = tr("نسخ", "Copy"))
             }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Filled.Close, contentDescription = tr("إغلاق", "Close"))
+            IconButton(onClick = printStatement, modifier = Modifier.testTag("subscriber_detail_print_btn")) {
+                Icon(Icons.Filled.Print, contentDescription = tr("طباعة", "Print"))
             }
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            StatusPill(text = subscriber.status, color = subscriberStatusColor(subscriber.status))
-            StatusPill(
-                text = if (subscriber.online) tr("متصل الآن", "Online") else tr("منقطع", "Offline"),
-                color = if (subscriber.online) EmeraldSecondary else AmberWarning
-            )
-            if (assoc != null) {
-                val assocColor = when (assoc.status) {
-                    SubscriberAssociationStatus.VERIFIED -> EmeraldSecondary
-                    SubscriberAssociationStatus.PARTIAL -> CyanPrimary
-                    SubscriberAssociationStatus.AMBIGUOUS -> CoralDanger
-                    SubscriberAssociationStatus.STALE -> VioletTertiary
-                    SubscriberAssociationStatus.MISSING -> AmberWarning
-                }
-                StatusPill(
-                    text = tr("الارتباط: ${assoc.status.labelAr}", "Assoc: ${assoc.status.labelEn}"),
-                    color = assocColor
+        // Phase 7D.1: green summary card, debt card and five quick actions.
+        SubscriberSummaryCard(
+            subscriber = subscriber,
+            assocStatus = assoc?.status,
+            modifier = Modifier.testTag("subscriber_summary_card")
+        )
+
+        SubscriberDebtCard(
+            subscriber = subscriber,
+            canManageDebt = state.rolePermissions.canCollectDebt || state.rolePermissions.canManageFinance,
+            onPay = { financeDialogMode = "PAY" },
+            onReminder = { sendSubscriberDebtReminder(context, state, viewModel, subscriber) },
+            onAddDebt = { financeDialogMode = "ADD_DEBT" },
+            modifier = Modifier.testTag("subscriber_debt_card"),
+            payTag = "subscriber_debt_pay_btn",
+            reminderTag = "subscriber_debt_reminder_btn",
+            addTag = "subscriber_debt_add_btn"
+        )
+
+        SubscriberQuickActionsRow(
+            extendEnabled = state.rolePermissions.canRenewSubscribers,
+            onExtend = { showExtendDialog = true },
+            onEdit = onEdit,
+            suspended = subscriber.status == SubscriberStatus.SUSPENDED.name,
+            toggleEnabled = state.rolePermissions.canAddSubscribers || state.rolePermissions.canRenewSubscribers,
+            onToggleSuspend = {
+                val nextStatus = if (subscriber.status == SubscriberStatus.SUSPENDED.name) SubscriberStatus.ACTIVE else SubscriberStatus.SUSPENDED
+                viewModel.updateSubscriberPricingOrStatus(subscriber.id, status = nextStatus, online = nextStatus == SubscriberStatus.ACTIVE)
+            },
+            online = subscriber.online,
+            disconnectEnabled = subscriber.online && (state.rolePermissions.canAddSubscribers || state.rolePermissions.canRenewSubscribers),
+            onDisconnect = { viewModel.updateSubscriberPricingOrStatus(subscriber.id, online = false) },
+            moreActions = listOf(
+                SubscriberMoreAction(tr("اتصال", "Call"), Icons.Filled.Call) {
+                    NetworkProbeHelper.dialPhone(context, subscriber.phone)
+                },
+                SubscriberMoreAction(tr("واتساب", "WhatsApp"), Icons.Filled.Send) {
+                    val compName = state.activeCompany?.networkName ?: state.activeCompany?.name ?: "MyServices Pro"
+                    val tpl = if (subscriber.debtAmount > 0.0) state.portalSettings.debtTemplate
+                    else if (subscriber.remainingDays <= 3L) state.portalSettings.expiryTemplate
+                    else state.portalSettings.renewalTemplate
+                    val msg = (tpl ?: "مرحباً {name}، اشتراكك في {network} - {package} ينتهي في {expiry}. الدين: {debt}")
+                        .replace("{name}", subscriber.fullName)
+                        .replace("{network}", compName)
+                        .replace("{package}", subscriber.packageName)
+                        .replace("{expiry}", formatDate(subscriber.expiryDateMillis))
+                        .replace("{debt}", formatIqd(subscriber.debtAmount))
+                    NetworkProbeHelper.openWhatsApp(context, subscriber.phone, msg)
+                    viewModel.logMessage(subscriber.companyId, MessageChannel.WHATSAPP, subscriber.fullName, subscriber.phone, "تذكير/معلومات", msg)
+                },
+                SubscriberMoreAction(tr("تلغرام", "Telegram")) {
+                    val compName = state.activeCompany?.networkName ?: state.activeCompany?.name ?: "MyServices Pro"
+                    val msg = "معلومات الاشتراك (${subscriber.fullName})\nالشبكة: $compName\nالحساب: ${subscriber.username}\nالباقة: ${subscriber.packageName}\nالانتهاء: ${formatDate(subscriber.expiryDateMillis)}\nالدين: ${formatIqd(subscriber.debtAmount)}"
+                    NetworkProbeHelper.openTelegram(context, msg)
+                    viewModel.logMessage(subscriber.companyId, MessageChannel.TELEGRAM, subscriber.fullName, subscriber.phone, "إرسال معلومات تلغرام", msg)
+                },
+                SubscriberMoreAction(tr("الموقع", "Map"), Icons.Filled.LocationOn) {
+                    val lat = subscriber.latitude ?: 33.3152
+                    val lng = subscriber.longitude ?: 44.3661
+                    NetworkProbeHelper.openLocationInMaps(context, lat, lng, subscriber.fullName)
+                },
+                SubscriberMoreAction(tr("الإحداثيات", "GPS")) { showCoordsDialog = true },
+                SubscriberMoreAction("QR البوابة", Icons.Filled.QrCode2) { showQrDialog = true },
+                SubscriberMoreAction(tr("كشف PDF", "PDF"), Icons.Filled.PictureAsPdf) { printStatement() },
+                SubscriberMoreAction(
+                    label = tr("سعر ثابت/خصم", "Price/Disc"),
+                    enabled = state.rolePermissions.canAddSubscribers || state.rolePermissions.canRenewSubscribers,
+                    onClick = { financeDialogMode = "PRICING" }
+                ),
+                SubscriberMoreAction(
+                    label = tr("إضافة رصيد", "Credit"),
+                    enabled = state.rolePermissions.canCollectDebt || state.rolePermissions.canManageFinance,
+                    onClick = { financeDialogMode = "ADD_CREDIT" }
                 )
-            }
-            if (subscriber.fixedPrice > 0) {
-                StatusPill(text = tr("سعر ثابت: ${formatIqd(subscriber.fixedPrice)}", "Fixed"), color = CyanPrimary)
-            }
-        }
+            ),
+            modifier = Modifier.testTag("subscriber_quick_actions_row"),
+            extendTag = "subscriber_quick_extend_btn",
+            editTag = "subscriber_quick_edit_btn",
+            toggleTag = "subscriber_quick_toggle_btn",
+            disconnectTag = "subscriber_quick_disconnect_btn",
+            moreTag = "subscriber_quick_more_btn"
+        )
 
         CompactButton(
             text = tr("فتح مساحة المشترك الموحدة (11 مصدر)", "Open Unified Subscriber Workspace"),
@@ -206,37 +288,50 @@ fun SubscriberDetailContent(
             modifier = Modifier.fillMaxWidth().testTag("open_subscriber_workspace_btn")
         )
 
-        // Telemetry & Package Card
-        ErpCard(modifier = Modifier.fillMaxWidth()) {
-            Text(tr("الاتصال والباقة", "Connection & Plan"), fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.height(6.dp))
-            DetailRow(tr("الباقة", "Package"), subscriber.packageName)
-            DetailRow(tr("تاريخ الانتهاء", "Expiry"), "${formatDate(subscriber.expiryDateMillis)} (${subscriber.remainingDays}ي)")
-            DetailRow(
-                "IP / MAC",
-                "${nocSession?.framedIpAddress?.ifBlank { null } ?: subscriber.ipAddress ?: "—"} / ${nocSession?.callingStationMac?.ifBlank { null } ?: subscriber.macAddress ?: "—"}"
-            )
-            DetailRow(
-                tr("الجهاز والسكتر", "CPE / Sector"),
-                "${assoc?.cpeDeviceName ?: subscriber.deviceModel ?: "—"} · ${boundSector?.name ?: subscriber.sector ?: "—"}"
-            )
-            if (linkedDevice != null && (state.rolePermissions.canManageNocTopology || state.rolePermissions.canManageCompanySettings)) {
-                Spacer(modifier = Modifier.height(6.dp))
-                CompactOutlinedButton(
-                    text = tr("جلب معلومات جهاز المشترك (قراءة فقط)", "Fetch subscriber CPE info (read-only)"),
-                    onClick = { showCpeFetchDialog = true },
-                    modifier = Modifier.fillMaxWidth().testTag("cpe_fetch_subscriber_btn")
-                )
-            }
-            DetailRow(
-                tr("الاستهلاك", "Traffic"),
-                if (nocSession != null) {
-                    "↓ ${AccountingAndCounterEngine.formatBytesCompact(nocSession.totalDownloadBytes)} · ↑ ${AccountingAndCounterEngine.formatBytesCompact(nocSession.totalUploadBytes)}"
-                } else {
-                    "↓ ${subscriber.downloadGb} GB · ↑ ${subscriber.uploadGb} GB"
+        // Phase 7D.1: expandable connection information (duration / traffic / session IP).
+        SubscriberConnectionInfoCard(
+            subscriber = subscriber,
+            session = nocSession,
+            modifier = Modifier.testTag("subscriber_connection_info_card")
+        )
+
+        // Phase 7D.1: device information with actual reachability, refresh
+        // (existing LAN probe) and configuration (existing binding editor).
+        SubscriberDeviceInfoCard(
+            deviceName = assoc?.cpeDeviceName ?: linkedDevice?.name,
+            deviceModel = subscriber.deviceModel ?: linkedDevice?.model?.ifBlank { null },
+            ipAddress = linkedDevice?.ipAddress?.ifBlank { null }
+                ?: nocSession?.framedIpAddress?.ifBlank { null }
+                ?: subscriber.ipAddress,
+            sectorName = boundSector?.name ?: subscriber.sector,
+            reachable = linkedDevice?.online ?: boundNode?.rawReachable,
+            signalText = linkedDevice?.let { "${it.signalDbm} dBm" },
+            onRefresh = if (boundNode != null && state.rolePermissions.canRunNetworkProbes) {
+                { viewModel.nocProbeNodeLan(boundNode) }
+            } else null,
+            onConfigure = { showNocBindDialog = true },
+            modifier = Modifier.testTag("subscriber_device_info_card"),
+            configureTag = "subscriber_device_config_btn",
+            refreshTag = "subscriber_device_refresh_btn",
+            fetchAction = if (linkedDevice != null && (state.rolePermissions.canManageNocTopology || state.rolePermissions.canManageCompanySettings)) {
+                {
+                    CompactOutlinedButton(
+                        text = tr("جلب معلومات جهاز المشترك (قراءة فقط)", "Fetch subscriber CPE info (read-only)"),
+                        onClick = { showCpeFetchDialog = true },
+                        modifier = Modifier.fillMaxWidth().testTag("cpe_fetch_subscriber_btn")
+                    )
                 }
+            } else null
+        )
+
+        // Phase 7D.1: primary renewal action (opens the existing renew modal).
+        if (state.rolePermissions.canRenewSubscribers) {
+            CompactButton(
+                text = tr("تجديد الاشتراك", "Renew Subscription"),
+                icon = Icons.Filled.Autorenew,
+                onClick = { showRenewDialog = true },
+                modifier = Modifier.fillMaxWidth().testTag("subscriber_primary_renew_btn")
             )
-            DetailRow(tr("الدين / الرصيد", "Debt / Credit"), "${formatIqd(subscriber.debtAmount)} / ${formatIqd(subscriber.creditBalance)}")
         }
 
         // NOC Association, Measured Session & Throughput History Card
@@ -355,127 +450,9 @@ fun SubscriberDetailContent(
             }
         }
 
-        // Primary Operational Actions
-        if (state.rolePermissions.canRenewSubscribers) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactButton(
-                    text = tr("تجديد", "Renew"),
-                    icon = Icons.Filled.Autorenew,
-                    onClick = { showRenewDialog = true },
-                    modifier = Modifier.weight(1f)
-                )
-                CompactOutlinedButton(
-                    text = tr("تمديد", "Extend"),
-                    icon = Icons.Filled.MoreTime,
-                    onClick = { showExtendDialog = true },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (state.rolePermissions.canCollectDebt || state.rolePermissions.canManageFinance) {
-                CompactOutlinedButton(text = tr("تسديد دين", "Pay Debt"), onClick = { financeDialogMode = "PAY" })
-                CompactOutlinedButton(text = tr("إضافة دين", "Add Debt"), onClick = { financeDialogMode = "ADD_DEBT" })
-                CompactOutlinedButton(text = tr("إضافة رصيد", "Credit"), onClick = { financeDialogMode = "ADD_CREDIT" })
-            }
-            if (state.rolePermissions.canAddSubscribers || state.rolePermissions.canRenewSubscribers) {
-                CompactOutlinedButton(text = tr("سعر ثابت/خصم", "Price/Disc"), onClick = { financeDialogMode = "PRICING" })
-                CompactOutlinedButton(
-                    text = if (subscriber.status == SubscriberStatus.SUSPENDED.name) tr("تفعيل", "Enable") else tr("إيقاف", "Suspend"),
-                    onClick = {
-                        val nextStatus = if (subscriber.status == SubscriberStatus.SUSPENDED.name) SubscriberStatus.ACTIVE else SubscriberStatus.SUSPENDED
-                        viewModel.updateSubscriberPricingOrStatus(subscriber.id, status = nextStatus, online = nextStatus == SubscriberStatus.ACTIVE)
-                    }
-                )
-            }
-        }
-
-        HorizontalDivider()
-
-        // Communication, Location, QR & Statement PDF
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            CompactOutlinedButton(
-                text = tr("اتصال", "Call"),
-                icon = Icons.Filled.Call,
-                onClick = { NetworkProbeHelper.dialPhone(context, subscriber.phone) }
-            )
-            CompactOutlinedButton(
-                text = tr("واتساب", "WhatsApp"),
-                icon = Icons.Filled.Send,
-                onClick = {
-                    val compName = state.activeCompany?.networkName ?: state.activeCompany?.name ?: "MyServices Pro"
-                    val tpl = if (subscriber.debtAmount > 0.0) state.portalSettings.debtTemplate
-                    else if (subscriber.remainingDays <= 3L) state.portalSettings.expiryTemplate
-                    else state.portalSettings.renewalTemplate
-                    val msg = (tpl ?: "مرحباً {name}، اشتراكك في {network} - {package} ينتهي في {expiry}. الدين: {debt}")
-                        .replace("{name}", subscriber.fullName)
-                        .replace("{network}", compName)
-                        .replace("{package}", subscriber.packageName)
-                        .replace("{expiry}", formatDate(subscriber.expiryDateMillis))
-                        .replace("{debt}", formatIqd(subscriber.debtAmount))
-                    NetworkProbeHelper.openWhatsApp(context, subscriber.phone, msg)
-                    viewModel.logMessage(subscriber.companyId, MessageChannel.WHATSAPP, subscriber.fullName, subscriber.phone, "تذكير/معلومات", msg)
-                }
-            )
-            CompactOutlinedButton(
-                text = tr("تلغرام", "Telegram"),
-                onClick = {
-                    val compName = state.activeCompany?.networkName ?: state.activeCompany?.name ?: "MyServices Pro"
-                    val msg = "معلومات الاشتراك (${subscriber.fullName})\nالشبكة: $compName\nالحساب: ${subscriber.username}\nالباقة: ${subscriber.packageName}\nالانتهاء: ${formatDate(subscriber.expiryDateMillis)}\nالدين: ${formatIqd(subscriber.debtAmount)}"
-                    NetworkProbeHelper.openTelegram(context, msg)
-                    viewModel.logMessage(subscriber.companyId, MessageChannel.TELEGRAM, subscriber.fullName, subscriber.phone, "إرسال معلومات تلغرام", msg)
-                }
-            )
-            CompactOutlinedButton(
-                text = "QR البوابة",
-                icon = Icons.Filled.QrCode2,
-                onClick = { showQrDialog = true }
-            )
-            CompactOutlinedButton(
-                text = tr("الموقع", "Map"),
-                icon = Icons.Filled.LocationOn,
-                onClick = {
-                    val lat = subscriber.latitude ?: 33.3152
-                    val lng = subscriber.longitude ?: 44.3661
-                    NetworkProbeHelper.openLocationInMaps(context, lat, lng, subscriber.fullName)
-                }
-            )
-            CompactOutlinedButton(
-                text = tr("الإحداثيات", "GPS"),
-                onClick = { showCoordsDialog = true }
-            )
-            CompactOutlinedButton(
-                text = tr("كشف PDF", "PDF"),
-                icon = Icons.Filled.PictureAsPdf,
-                onClick = {
-                    val pdf = ExportPrintHelper.generateDocumentPdf(
-                        context = context,
-                        fileName = "statement_${subscriber.username}",
-                        title = "Account Statement - ${subscriber.fullName}",
-                        subtitle = "${subscriber.username} | ${subscriber.packageName}",
-                        lines = listOf(
-                            "Status" to subscriber.status,
-                            "Expiry" to formatDate(subscriber.expiryDateMillis),
-                            "Debt" to formatIqd(subscriber.debtAmount),
-                            "Credit" to formatIqd(subscriber.creditBalance),
-                            "Fixed Price" to formatIqd(subscriber.fixedPrice)
-                        ),
-                        footer = state.activeCompany?.name ?: "MyServices Pro",
-                        paperSize = state.prefs.paperSize
-                    )
-                    ExportPrintHelper.printPdfFile(context, "كشف حساب ${subscriber.fullName}", pdf)
-                }
-            )
-        }
+        // Phase 7D.1: the former primary/finance/communication button rows
+        // now live in the debt card, quick actions and More menu above;
+        // handlers and permission gates are unchanged.
 
         if (state.rolePermissions.canDeleteSubscribers) {
             TextButton(
