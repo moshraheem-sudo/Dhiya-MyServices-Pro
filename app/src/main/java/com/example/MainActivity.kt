@@ -248,6 +248,9 @@ private fun AuthenticatedErpShell(
     var globalSearchInitialQuery by remember { mutableStateOf("") }
     var showFeatureStories by remember { mutableStateOf(false) }
     var addSubscriberTrigger by remember { mutableIntStateOf(0) }
+    // Phase 7D.2: direct prefilled-editor requests from detail surfaces.
+    var editSubscriberId by remember { mutableStateOf<String?>(null) }
+    var editSubscriberRequestKey by remember { mutableIntStateOf(0) }
     var pendingAiError by remember { mutableStateOf<String?>(null) }
 
     // Optional Biometric / Device Lock gate
@@ -452,7 +455,9 @@ private fun AuthenticatedErpShell(
                                 state = state,
                                 viewModel = mainVm,
                                 openAddDialogTrigger = addSubscriberTrigger,
-                                onOpenSubscriberWorkspace = { subId -> navController.navigate(AppRoutes.subscriberWorkspace(subId)) }
+                                onOpenSubscriberWorkspace = { subId -> navController.navigate(AppRoutes.subscriberWorkspace(subId)) },
+                                editSubscriberId = editSubscriberId,
+                                editRequestKey = editSubscriberRequestKey
                             )
                         }
                         composable(AppRoutes.DEVICES) {
@@ -596,7 +601,12 @@ private fun AuthenticatedErpShell(
                                 state = state,
                                 viewModel = mainVm,
                                 onNavigate = { route -> navController.navigate(route) },
-                                onBack = { navController.popBackStack() }
+                                onBack = { navController.popBackStack() },
+                                onEditSubscriber = { targetId ->
+                                    editSubscriberId = targetId
+                                    editSubscriberRequestKey++
+                                    navigateToTab(AppRoutes.SUBSCRIBERS)
+                                }
                             )
                         }
                     }

@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.preferences.AppLanguage
 import com.example.core.utils.NetworkProbeHelper
 import com.example.core.utils.formatDate
+import com.example.core.utils.formatDateTime
 import com.example.core.utils.formatIqd
 import com.example.core.utils.tr
 import com.example.core.utils.trSync
@@ -347,8 +348,9 @@ internal fun SubscriberQuickActionsRow(
     moreTag: String? = null
 ) {
     var moreExpanded by remember { mutableStateOf(false) }
+    Column(modifier = modifier.fillMaxWidth()) {
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.Top
     ) {
@@ -377,7 +379,7 @@ internal fun SubscriberQuickActionsRow(
             modifier = Modifier.weight(1f)
         )
         QuickActionItem(
-            label = tr("قطع الاتصال", "Disconnect"),
+            label = tr("قطع محلي", "Disconnect (local)"),
             icon = Icons.Filled.PowerOff,
             enabled = disconnectEnabled,
             onClick = onDisconnect,
@@ -419,6 +421,17 @@ internal fun SubscriberQuickActionsRow(
                 }
             }
         }
+    }
+    // Phase 7D.2 honesty: Disconnect only flips the local online flag.
+    Text(
+        text = tr(
+            "قطع الاتصال يغيّر الحالة المحلية فقط ولا ينهي الجلسة لدى المزود.",
+            "Disconnect changes the local flag only; it does not terminate the provider session."
+        ),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+    )
     }
 }
 
@@ -537,6 +550,12 @@ internal fun SubscriberConnectionInfoCard(
                 )
                 if (session != null && session.nasIpAddress.isNotBlank()) {
                     ReferenceKeyValueRow("NAS", session.nasIpAddress)
+                }
+                if (session != null) {
+                    ReferenceKeyValueRow(
+                        tr("آخر تحديث للجلسة", "Last Session Update"),
+                        formatDateTime(session.lastInterimMillis)
+                    )
                 }
             }
         }

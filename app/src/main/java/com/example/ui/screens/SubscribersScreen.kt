@@ -53,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -105,7 +106,10 @@ fun SubscribersScreen(
     state: MainErpUiState,
     viewModel: MainErpViewModel,
     openAddDialogTrigger: Int = 0,
-    onOpenSubscriberWorkspace: (String) -> Unit = {}
+    onOpenSubscriberWorkspace: (String) -> Unit = {},
+    // Phase 7D.2: direct prefilled-editor entry from detail surfaces.
+    editSubscriberId: String? = null,
+    editRequestKey: Int = 0
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
@@ -121,6 +125,16 @@ fun SubscribersScreen(
     var currentPage by remember { mutableIntStateOf(0) }
     var showAddEditDialog by remember(openAddDialogTrigger) { mutableStateOf(openAddDialogTrigger > 0) }
     var editingSubscriber by remember { mutableStateOf<Subscriber?>(null) }
+    // Phase 7D.2: open the selected subscriber's prefilled editor directly
+    // (requested from the detail sheet / workspace Edit actions).
+    LaunchedEffect(editRequestKey, editSubscriberId) {
+        if (editRequestKey > 0 && !editSubscriberId.isNullOrBlank()) {
+            state.subscribers.firstOrNull { it.id == editSubscriberId }?.let { target ->
+                editingSubscriber = target
+                showAddEditDialog = true
+            }
+        }
+    }
     var detailSubscriber by remember { mutableStateOf<Subscriber?>(null) }
     var selectionMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<String>() }

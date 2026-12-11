@@ -8,6 +8,8 @@
 3. **Subscribers CRM & Unified Subscriber Workspace (`SubscriberWorkspaceScreen`)**
    - Full CRUD, 15 filters, 9 sort modes, Cash/Credit/Partial/Balance/Card renewals, Queue-after-expiry vs immediate renewal, Fixed-price override priority, Debt & credit ledger, Free trial users, Activation requests, GPS & WhatsApp/Telegram alerts.
    - **Unified Subscriber Workspace (`subscriber_workspace/{subscriberId}`)**: Single coherent screen linking Account & Subscription, Billing & Payment History, PPPoE Session, CPE & Devices, Tower/Sector & OLT/PON/Box/ONT associations (`SubscriberAssociationEngine`: `VERIFIED`, `PARTIAL`, `AMBIGUOUS`, `STALE`, `MISSING`), Traffic History, Optical Measurements, Network Health, Active/Historical Incidents, and Maintenance Visits with direct cross-screen navigation.
+   - **Reference detail layout (7D.1, `SubscriberReferenceSections.kt`)**: Sheet + workspace share toolbar (back/copy/print), green summary card, debt card, five quick actions (extend/edit/disable/disconnect/more), expandable connection info (duration/traffic/session IP/freshness) and device info (refresh/configuration/actual reachability). Subscription, session and device statuses stay independent.
+   - **Prefilled editor & action integrity (7D.2, `SubscriberAddEditDialog.kt`)**: Edit opens the selected subscriber's editor directly from sheet and workspace. Sections: personal, account & credentials (password local-only), subscription/pricing (permission-gated, confirmation on change; balances read-only — money moves only via audited finance transactions), tower/sector/device (read-only binding summary), location, notes. Disconnect is labeled local-only and never presented as provider session termination; workspace renewal requires explicit confirmation.
 4. **Network & Devices (`DevicesScreen`)**
    - 13 Vendor profiles (`MIKROTIK`, `UBIQUITI`, `HUAWEI`, `ZTE`, `BDCOM`, `CDATA`, etc.), Wireless (`Signal/CCQ/LAN`) & Fiber (`Optical RX/Temp/PON`), Live LAN/TCP probe (`80/443/8291/22`), Threshold settings, Default CPE credentials, Direct jump to NOC.
 5. **Network Operations Center (`NocScreen`), Operations Intelligence (`NocIntelligenceScreen`), Fiber (`FiberManagementScreen`) & Tower Builder (`TowerBuilderScreen`)**
@@ -33,8 +35,9 @@ MyServicesProApp
 └── AuthenticatedErpShell (Bottom Nav on Compact / NavigationRail on >=600dp)
     ├── [Tab 1] DashboardScreen (`dashboard`)
     ├── [Tab 2] SubscribersScreen (`subscribers`)
-    │   ├── SubscriberDetailSheet (Tower/FTTH Assoc + STALE/AMBIGUOUS/MISSING badges)
-    │   └── SubscriberWorkspaceScreen (`subscriber_workspace/{subscriberId}`) -> Direct links to NOC / Fiber / Tower / Intelligence / Team / Devices / Reports
+    │   ├── SubscriberDetailSheet (7D.1 reference layout; Tower/FTTH Assoc + STALE/AMBIGUOUS/MISSING badges) -> Edit opens prefilled AddEditSubscriberDialog directly
+    │   ├── SubscriberWorkspaceScreen (`subscriber_workspace/{subscriberId}`) -> Direct links to NOC / Fiber / Tower / Intelligence / Team / Devices / Reports; Edit opens prefilled editor via onEditSubscriber
+    │   └── AddEditSubscriberDialog (7D.2 sections: personal / account & credentials / subscription & pricing / tower·sector·device / location / notes)
     ├── [FAB]   QuickActionsModalSheet (New Activation, Quick Renew, Expense, Debt, POS)
     ├── [Tab 3] DevicesScreen (`devices`) -> NocScreen (`noc`) | NocIntelligenceScreen (`noc_intelligence`) | FiberManagementScreen (`fiber_management`)
     └── [Tab 4] MoreHubScreen (`more`)

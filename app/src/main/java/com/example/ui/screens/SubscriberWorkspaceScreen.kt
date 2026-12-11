@@ -69,7 +69,9 @@ fun SubscriberWorkspaceScreen(
     state: MainErpUiState,
     viewModel: MainErpViewModel,
     onNavigate: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    // Phase 7D.2: opens the prefilled editor for this subscriber directly.
+    onEditSubscriber: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val subscriber = state.subscribers.firstOrNull { it.id == subscriberId }
@@ -253,8 +255,8 @@ fun SubscriberWorkspaceScreen(
                 SubscriberQuickActionsRow(
                     extendEnabled = state.rolePermissions.canRenewSubscribers,
                     onExtend = { showExtendDialog = true },
-                    // Editor lives in the subscribers list screen (form redesign is 7D.3).
-                    onEdit = { onNavigate(AppRoutes.SUBSCRIBERS) },
+                    // Phase 7D.2: open this subscriber's prefilled editor directly.
+                    onEdit = { onEditSubscriber(subscriber.id) },
                     suspended = subscriber.status == SubscriberStatus.SUSPENDED.name,
                     toggleEnabled = state.rolePermissions.canRenewSubscribers,
                     onToggleSuspend = {
@@ -337,20 +339,47 @@ fun SubscriberWorkspaceScreen(
                 if (state.rolePermissions.canRenewSubscribers) {
                     val pkg = state.packages.firstOrNull { it.id == subscriber.packageId } ?: state.packages.firstOrNull()
                     if (pkg != null) {
+                        var showRenewConfirm by remember { mutableStateOf(false) }
                         CompactButton(
                             text = tr("تجديد الاشتراك", "Renew Subscription"),
                             icon = Icons.Filled.Autorenew,
-                            onClick = {
-                                viewModel.renewSubscriber(
-                                    subscriber = subscriber,
-                                    pkg = pkg,
-                                    paymentMode = PaymentMode.CASH,
-                                    paidAmount = subscriber.effectiveRenewalPrice(pkg.sellingPrice),
-                                    startAfterExpiry = false
-                                )
-                            },
+                            onClick = { showRenewConfirm = true },
                             modifier = Modifier.fillMaxWidth().testTag("workspace_quick_renew_btn")
                         )
+                        // Phase 7D.2: renewal requires explicit confirmation
+                        // (financial transaction) before the VM executes it.
+                        if (showRenewConfirm) {
+                            AlertDialog(
+                                onDismissRequest = { showRenewConfirm = false },
+                                title = { Text(tr("تأكيد التجديد", "Confirm Renewal")) },
+                                text = {
+                                    Text(
+                                        tr(
+                                            "تجديد اشتراك ${subscriber.fullName} على باقة ${pkg.name} بمبلغ ${formatIqd(subscriber.effectiveRenewalPrice(pkg.sellingPrice))} نقداً؟",
+                                            "Renew ${subscriber.fullName} on ${pkg.name} for ${formatIqd(subscriber.effectiveRenewalPrice(pkg.sellingPrice))} cash?"
+                                        )
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            showRenewConfirm = false
+                                            viewModel.renewSubscriber(
+                                                subscriber = subscriber,
+                                                pkg = pkg,
+                                                paymentMode = PaymentMode.CASH,
+                                                paidAmount = subscriber.effectiveRenewalPrice(pkg.sellingPrice),
+                                                startAfterExpiry = false
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("workspace_renew_confirm_btn")
+                                    ) { Text(tr("تأكيد التجديد", "Confirm Renewal")) }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showRenewConfirm = false }) { Text(tr("إلغاء", "Cancel")) }
+                                }
+                            )
+                        }
                     }
                 }
             }
