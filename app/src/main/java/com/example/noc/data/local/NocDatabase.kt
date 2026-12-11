@@ -21,6 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NocOutageEntity::class,
         SiteAgentTunnelEntity::class,
         DeviceCredentialEntity::class,
+        CpeCredentialEntity::class,
         OltDeviceEntity::class,
         PonPortEntity::class,
         FiberSplitterEntity::class,
@@ -39,7 +40,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PreventiveMaintenanceEntity::class,
         DeviceInspectionEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class NocDatabase : RoomDatabase() {
@@ -357,6 +358,23 @@ abstract class NocDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Phase 7B.4: ordered subscriber-device (CPE/ONT) credential profiles (Keystore-encrypted secrets)
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS `noc_cpe_credentials` (
+                        `id` TEXT NOT NULL, `companyId` TEXT NOT NULL, `family` TEXT NOT NULL,
+                        `username` TEXT NOT NULL, `encryptedSecret` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL, `apiEnabled` INTEGER NOT NULL, `apiPort` INTEGER NOT NULL,
+                        `apiUseTls` INTEGER NOT NULL, `lastUsedMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )""".trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_noc_cpe_credentials_companyId` ON `noc_cpe_credentials` (`companyId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_noc_cpe_credentials_companyId_family_sortOrder` ON `noc_cpe_credentials` (`companyId`, `family`, `sortOrder`)")
+            }
+        }
+
         fun getInstance(context: Context): NocDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -364,7 +382,7 @@ abstract class NocDatabase : RoomDatabase() {
                     NocDatabase::class.java,
                     "myservices_noc_persistent.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

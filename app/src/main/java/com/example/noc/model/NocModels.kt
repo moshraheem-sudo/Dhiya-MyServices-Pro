@@ -272,6 +272,40 @@ data class DeviceCredentialProfile(
     val lastUsedMillis: Long = 0L
 )
 
+/**
+ * Phase 7B.4: subscriber-device (CPE/ONT) credential families — recovered original
+ * Settings -> Data & Devices -> Device Login Credentials structure.
+ * No default/hardcoded passwords anywhere: empty means "not configured".
+ */
+enum class CpeCredentialFamily(
+    val labelAr: String,
+    val labelEn: String,
+    val needsUsername: Boolean,
+    val isPasswordOnly: Boolean = false,
+    val supportsApiConnection: Boolean = false
+) {
+    ONT_HUAWEI_ZTE("ONT — Huawei / ZTE", "ONT — Huawei / ZTE", needsUsername = true),
+    UBIQUITI("Ubiquiti (UBNT)", "Ubiquiti (UBNT)", needsUsername = true),
+    TPLINK_LEGACY("TP-Link (قديم) — CPE / راوتر", "TP-Link (Legacy) — CPE / Router", needsUsername = true),
+    TPLINK_ARCHER_TENDA("TP-Link Archer / Tenda — كلمة مرور فقط", "TP-Link Archer / Tenda — Password Only", needsUsername = false, isPasswordOnly = true),
+    MIKROTIK_CPE("MikroTik — نانو وراوتر", "MikroTik — Nano & Router", needsUsername = true, supportsApiConnection = true)
+}
+
+/** One ordered, company-scoped subscriber-device login profile. Secret lives only in Keystore. */
+data class CpeCredentialProfile(
+    val id: String,
+    val companyId: String,
+    val family: CpeCredentialFamily,
+    val username: String = "",
+    val hasStoredSecret: Boolean,
+    val sortOrder: Int = 0,
+    val label: String = "",
+    val apiEnabled: Boolean = true,
+    val apiPort: Int = 8728,
+    val apiUseTls: Boolean = false,
+    val lastUsedMillis: Long = 0L
+)
+
 data class PppoeSession(
     val sessionId: String,
     val acctUniqueId: String,
@@ -392,6 +426,7 @@ data class NocSnapshot(
     val outages: List<NocOutage> = emptyList(),
     val tunnels: List<SiteAgentTunnel> = emptyList(),
     val credentialProfiles: List<DeviceCredentialProfile> = emptyList(),
+    val cpeCredentialProfiles: List<CpeCredentialProfile> = emptyList(),
     val reachability: NetworkReachabilitySnapshot = NetworkReachabilitySnapshot(),
     val syntheticBannerEnabled: Boolean = false,
     val lastEngineSweepMillis: Long = System.currentTimeMillis(),

@@ -89,6 +89,7 @@ import com.example.ui.components.GlobalSearchDialog
 import com.example.ui.navigation.AppRoutes
 import com.example.ui.screens.AccountAndCompaniesScreen
 import com.example.ui.screens.ActivationRequestsScreen
+import com.example.ui.screens.DeviceLoginCredentialsScreen
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DashboardScreen
@@ -437,7 +438,8 @@ private fun AuthenticatedErpShell(
                                 state = state,
                                 viewModel = mainVm,
                                 onOpenNoc = { navController.navigate(AppRoutes.NOC) },
-                                onOpenFiber = { navController.navigate(AppRoutes.FIBER_MANAGEMENT) }
+                                onOpenFiber = { navController.navigate(AppRoutes.FIBER_MANAGEMENT) },
+                                onOpenCpeCredentials = { navController.navigate(AppRoutes.CPE_CREDENTIALS) }
                             )
                         }
                         composable(AppRoutes.MORE) {
@@ -504,8 +506,14 @@ private fun AuthenticatedErpShell(
                                 viewModel = mainVm,
                                 onOpenFeatureStories = { showFeatureStories = true },
                                 onExitGuestMode = onExitGuestMode,
+                                onOpenCpeCredentials = { navController.navigate(AppRoutes.CPE_CREDENTIALS) },
+                                onOpenPortalMessaging = { navController.navigate(AppRoutes.PORTAL_MESSAGING) },
+                                onOpenNotifications = { navController.navigate(AppRoutes.NOTIFICATIONS) },
                                 onBack = { navController.popBackStack() }
                             )
+                        }
+                        composable(AppRoutes.CPE_CREDENTIALS) {
+                            DeviceLoginCredentialsScreen(state = state, viewModel = mainVm, onBack = { navController.popBackStack() })
                         }
                         composable(AppRoutes.ACTIVATION_REQUESTS) {
                             ActivationRequestsScreen(state = state, viewModel = mainVm, onBack = { navController.popBackStack() })

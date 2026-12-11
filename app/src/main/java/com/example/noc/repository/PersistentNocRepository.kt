@@ -116,8 +116,8 @@ class PersistentNocRepository(
             dao.observeRecentDeviceInspections()
         ) { prev, insp -> listOf(prev, insp) }
 
-        val infraFlow = combine(partA, partB, dao.observeAllTunnels(), dao.observeAllCredentials()) { a, b, tunnels, creds ->
-            listOf(a, b, tunnels, creds)
+        val infraFlow = combine(partA, partB, dao.observeAllTunnels(), dao.observeAllCredentials(), dao.observeAllCpeCredentials()) { a, b, tunnels, creds, cpeCreds ->
+            listOf(a, b, tunnels, creds, cpeCreds)
         }
         val phase5Flow = combine(partE, partF) { e, f -> e + f }
 
@@ -126,6 +126,7 @@ class PersistentNocRepository(
             val b = infra[1] as List<Any?>
             val tunnels = infra[2] as List<com.example.noc.data.local.SiteAgentTunnelEntity>
             val creds = infra[3] as List<DeviceCredentialEntity>
+            val cpeCreds = infra[4] as List<com.example.noc.data.local.CpeCredentialEntity>
             val now = System.currentTimeMillis()
             val sites = (a[2] as List<com.example.noc.data.local.NocSiteEntity>).map { it.toDomain() }
             val nodes = (b[0] as List<com.example.noc.data.local.NocNodeEntity>).map { entity ->
@@ -168,6 +169,7 @@ class PersistentNocRepository(
                 outages = (b[4] as List<com.example.noc.data.local.NocOutageEntity>).map { it.toDomain() },
                 tunnels = tunnels.map { it.toDomain() },
                 credentialProfiles = creds.map { it.toDomain() },
+                cpeCredentialProfiles = cpeCreds.map { it.toDomain() },
                 syntheticBannerEnabled = false,
                 lastEngineSweepMillis = now,
                 olts = olts,
@@ -510,6 +512,73 @@ class PersistentNocRepository(
     }
 
     suspend fun deleteCredential(id: String, companyId: String) = dao.deleteCredential(id, companyId)
+
+    // --- Phase 7B.4: subscriber-device (CPE/ONT) credential profiles ---
+    suspend fun saveCpeCredentialProfile(
+        id: String,
+        companyId: String,
+        family: com.example.noc.model.CpeCredentialFamily,
+        username: String,
+        plaintextSecret: String,
+        sortOrder: Int? = null,
+        label: String = "",
+        apiEnabled: Boolean = true,
+        apiPort: Int = 8728,
+        apiUseTls: Boolean = false
+    ): com.example.noc.model.CpeCredentialProfile {
+        val existing = if (id.isNotBlank()) dao.getCpeCredentialById(id) else null
+        val encrypted = if (plaintextSecret.isNotBlank()) {
+            KeystoreCredentialVault.encryptSecret(plaintextSecret)
+        } else {
+            existing?.encryptedSecret.orEmpty()
+        }
+        val resolvedOrder = sortOrder ?: existing?.sortOrder
+            ?: ((dao.getCpeCredentialsByCompany(companyId).filter { it.family == family.name }.maxOfOrNull { it.sortOrder } ?: -1) + 1)
+        val entity = com.example.noc.model.CpeCredentialProfile(
+            id = id.ifBlank { "cpe_${java.util.UUID.randomUUID().toString().take(10)}" },
+            companyId = companyId, family = family,
+            username = if (family.isPasswordOnly) "" else username.trim(),
+            hasStoredSecret = encrypted.isNotBlank(),
+            sortOrder = resolvedOrder, label = label.trim(),
+            apiEnabled = apiEnabled, apiPort = apiPort.coerceIn(1, 65535), apiUseTls = apiUseTls
+        ).toEntity(encrypted)
+        dao.upsertCpeCredential(entity)
+        return entity.toDomain()
+    }
+
+    suspend fun deleteCpeCredentialProfile(id: String, companyId: String) =
+        dao.deleteCpeCredential(id, companyId)
+
+    /** Persist explicit user order for one family (ids must already belong to company+family). */
+    suspend fun reorderCpeCredentialProfiles(companyId: String, family: com.example.noc.model.CpeCredentialFamily, orderedIds: List<String>) {
+        val current = dao.getCpeCredentialsByCompany(companyId).filter { it.family == family.name }
+        val byId = current.associateBy { it.id }
+        val unknowns = orderedIds.filter { it !in byId }
+        require(unknowns.isEmpty()) { "CPE reorder contains foreign/unknown profiles: $unknowns" }
+        val updated = orderedIds.mapIndexedNotNull { idx, pid -> byId[pid]?.copy(sortOrder = idx) }
+        if (updated.isNotEmpty()) dao.upsertCpeCredentials(updated)
+    }
+
+    suspend fun resolveCpeSecret(profileId: String): String {
+        val entity = dao.getCpeCredentialById(profileId) ?: return ""
+        return KeystoreCredentialVault.decryptSecret(entity.encryptedSecret)
+    }
+
+    /**
+     * Explicitly-authorized selection ONLY: returns the profile when (and only when)
+     * the caller names its id and it matches company+family. There is deliberately
+     * NO iterate/fallback/cycling API — one named profile, one attempt, no lockout risk.
+     */
+    suspend fun resolveExplicitCpeProfile(
+        companyId: String,
+        family: com.example.noc.model.CpeCredentialFamily,
+        profileId: String
+    ): Pair<com.example.noc.model.CpeCredentialProfile, String>? {
+        if (profileId.isBlank()) return null
+        val entity = dao.getCpeCredentialById(profileId) ?: return null
+        if (entity.companyId != companyId || entity.family != family.name) return null
+        return entity.toDomain() to KeystoreCredentialVault.decryptSecret(entity.encryptedSecret)
+    }
 
     suspend fun recordMeasuredTelemetry(
         companyId: String,

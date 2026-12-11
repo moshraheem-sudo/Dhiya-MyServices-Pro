@@ -94,7 +94,8 @@ fun DevicesScreen(
     state: MainErpUiState,
     viewModel: MainErpViewModel,
     onOpenNoc: () -> Unit = {},
-    onOpenFiber: () -> Unit = {}
+    onOpenFiber: () -> Unit = {},
+    onOpenCpeCredentials: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
@@ -106,7 +107,6 @@ fun DevicesScreen(
     var vpnBannerDismissed by remember { mutableStateOf(false) }
     var manualVpnBannerOverride by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
-    var showCpeDialog by remember { mutableStateOf(false) }
     var showThresholdsInfo by remember { mutableStateOf(false) }
     val reach = state.noc.reachability
     val showDynamicVpnBanner = manualVpnBannerOverride ||
@@ -211,10 +211,10 @@ fun DevicesScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(tr("بيانات دخول CPE الافتراضية", "Default CPE Credentials")) },
+                                    text = { Text(tr("بيانات دخول أجهزة CPE / ONT", "CPE / ONT Device Credentials")) },
                                     onClick = {
                                         moreMenuOpen = false
-                                        showCpeDialog = true
+                                        onOpenCpeCredentials()
                                     }
                                 )
                                 DropdownMenuItem(
@@ -453,30 +453,6 @@ fun DevicesScreen(
 
     if (showAddDialog) {
         AddEditNetworkDeviceDialog(editingDevice, state, viewModel) { showAddDialog = false }
-    }
-
-    if (showCpeDialog) {
-        var tpLink by remember(state.prefs.cpeTpLinkCreds) { mutableStateOf(state.prefs.cpeTpLinkCreds) }
-        var ubiquiti by remember(state.prefs.cpeUbiquitiCreds) { mutableStateOf(state.prefs.cpeUbiquitiCreds) }
-        var onu by remember(state.prefs.cpeOnuCreds) { mutableStateOf(state.prefs.cpeOnuCreds) }
-        AlertDialog(
-            onDismissRequest = { showCpeDialog = false },
-            title = { Text(tr("بيانات دخول أجهزة CPE الافتراضية", "Default CPE Credentials"), fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = tpLink, onValueChange = { tpLink = it }, label = { Text("TP-Link / Router") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = ubiquiti, onValueChange = { ubiquiti = it }, label = { Text("Ubiquiti / Mimosa") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = onu, onValueChange = { onu = it }, label = { Text("Fiber ONU / OLT") }, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    viewModel.updateCpeCredentials(tpLink, ubiquiti, onu)
-                    showCpeDialog = false
-                }) { Text(tr("حفظ", "Save")) }
-            },
-            dismissButton = { TextButton(onClick = { showCpeDialog = false }) { Text(tr("إلغاء", "Cancel")) } }
-        )
     }
 
     if (showThresholdsInfo) {

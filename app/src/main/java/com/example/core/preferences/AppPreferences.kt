@@ -84,10 +84,10 @@ data class UserUiPreferences(
     val printHeaderTitle: String = "",
     val printFooterMessage: String = "شكراً لاشتراككم معنا - خدمة إنترنت متواصلة",
     val printShowDebtOnReceipt: Boolean = true,
-    val printShowUsernameOnReceipt: Boolean = true,
-    val cpeTpLinkCreds: String = "admin / admin",
-    val cpeUbiquitiCreds: String = "ubnt / ubnt",
-    val cpeOnuCreds: String = "telecomadmin / admintelecom"
+    val printShowUsernameOnReceipt: Boolean = true
+    // Phase 7B.4: legacy plaintext CPE credential strings REMOVED.
+    // Subscriber-device credentials now live only as ordered Keystore-encrypted
+    // CpeCredentialProfile rows in Room (company-scoped); no defaults are hardcoded.
 )
 
 class AppPreferencesRepository(
@@ -155,9 +155,6 @@ class AppPreferencesRepository(
             printFooterMessage = prefs[Keys.PRINT_FOOTER_MESSAGE] ?: "شكراً لاشتراككم معنا - خدمة إنترنت متواصلة",
             printShowDebtOnReceipt = prefs[Keys.PRINT_SHOW_DEBT] ?: true,
             printShowUsernameOnReceipt = prefs[Keys.PRINT_SHOW_USERNAME] ?: true,
-            cpeTpLinkCreds = prefs[Keys.CPE_TPLINK] ?: "admin / admin",
-            cpeUbiquitiCreds = prefs[Keys.CPE_UBIQUITI] ?: "ubnt / ubnt",
-            cpeOnuCreds = prefs[Keys.CPE_ONU] ?: "telecomadmin / admintelecom"
         )
     }
 
@@ -305,18 +302,13 @@ class AppPreferencesRepository(
         }
     }
 
-    suspend fun updateCpeCredentials(tpLink: String, ubiquiti: String, onu: String) {
-        val tp = tpLink.trim().ifBlank { "admin / admin" }
-        val ub = ubiquiti.trim().ifBlank { "ubnt / ubnt" }
-        val on = onu.trim().ifBlank { "telecomadmin / admintelecom" }
-        inMemoryForTesting?.let { flow ->
-            flow.update { it.copy(cpeTpLinkCreds = tp, cpeUbiquitiCreds = ub, cpeOnuCreds = on) }
-            return
-        }
+    /** Phase 7B.4: one-time purge of legacy plaintext CPE keys from DataStore. */
+    suspend fun purgeLegacyPlaintextCpeCredentials() {
+        inMemoryForTesting?.let { return }
         context.dataStore.edit {
-            it[Keys.CPE_TPLINK] = tp
-            it[Keys.CPE_UBIQUITI] = ub
-            it[Keys.CPE_ONU] = on
+            it.remove(Keys.CPE_TPLINK)
+            it.remove(Keys.CPE_UBIQUITI)
+            it.remove(Keys.CPE_ONU)
         }
     }
 
@@ -328,9 +320,6 @@ class AppPreferencesRepository(
                     activeCompanyId = "",
                     allCompaniesCombined = false,
                     activePageRole = "OWNER",
-                    cpeTpLinkCreds = "admin / admin",
-                    cpeUbiquitiCreds = "ubnt / ubnt",
-                    cpeOnuCreds = "telecomadmin / admintelecom"
                 )
             }
             return

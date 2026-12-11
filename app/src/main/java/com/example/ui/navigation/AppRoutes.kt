@@ -16,6 +16,7 @@ object AppRoutes {
     const val AI_ASSISTANT = "ai_assistant"
     const val COMPANIES_ACCOUNT = "companies_account"
     const val SETTINGS = "settings"
+    const val CPE_CREDENTIALS = "cpe_credentials"
     const val ACTIVATION_REQUESTS = "activation_requests"
     const val RECEIPT_ARCHIVE = "receipt_archive"
     const val FREE_USERS = "free_users"

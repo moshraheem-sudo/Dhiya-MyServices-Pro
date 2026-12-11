@@ -175,6 +175,8 @@ class MainErpViewModel(
     private var latestUnscopedDevices: List<NetworkDevice> = emptyList()
 
     init {
+        // Phase 7B.4: purge legacy plaintext CPE credential keys from DataStore (one-time, idempotent).
+        viewModelScope.launch { runCatching { prefsRepo.purgeLegacyPlaintextCpeCredentials() } }
         lanMonitor?.startObserving { computeTargetSubnets(_uiState.value) }
         if (persistentNocRepo != null) {
             viewModelScope.launch {
@@ -1229,9 +1231,32 @@ class MainErpViewModel(
         prefsRepo.updatePrintTemplate(header, footer, showDebt, showUsername)
         notifySuccess("تم حفظ قالب الطباعة")
     }
-    fun updateCpeCredentials(tpLink: String, ubiquiti: String, onu: String) = viewModelScope.launch {
-        prefsRepo.updateCpeCredentials(tpLink, ubiquiti, onu)
-        notifySuccess("تم حفظ بيانات دخول الأجهزة الافتراضية")
+    // Phase 7B.4: ordered subscriber-device (CPE/ONT) credential profiles.
+    // Secrets are encrypted via Keystore in the repository; UI never receives plaintext back.
+    fun nocSaveCpeCredentialProfile(
+        id: String,
+        family: com.example.noc.model.CpeCredentialFamily,
+        username: String,
+        secret: String,
+        label: String = "",
+        apiEnabled: Boolean = true,
+        apiPort: Int = 8728,
+        apiUseTls: Boolean = false
+    ) = viewModelScope.launch {
+        val repo = persistentNocRepo ?: return@launch
+        repo.saveCpeCredentialProfile(
+            id = id, companyId = activeCompanyIdForNoc(), family = family,
+            username = username, plaintextSecret = secret, label = label,
+            apiEnabled = apiEnabled, apiPort = apiPort, apiUseTls = apiUseTls
+        )
+        notifySuccess("تم حفظ بيانات الدخول مشفّرة")
+    }
+    fun nocDeleteCpeCredentialProfile(id: String) = viewModelScope.launch {
+        persistentNocRepo?.deleteCpeCredentialProfile(id, activeCompanyIdForNoc())
+        notifySuccess("تم حذف ملف الاعتماد")
+    }
+    fun nocReorderCpeCredentialProfiles(family: com.example.noc.model.CpeCredentialFamily, orderedIds: List<String>) = viewModelScope.launch {
+        persistentNocRepo?.reorderCpeCredentialProfiles(activeCompanyIdForNoc(), family, orderedIds)
     }
     fun clearSavedAccountOverrides() = viewModelScope.launch {
         prefsRepo.clearSavedAccountOverrides()

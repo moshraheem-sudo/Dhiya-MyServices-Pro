@@ -292,7 +292,33 @@ data class DeviceCredentialEntity(
     val lastUsedMillis: Long
 )
 
+@Entity(tableName = "noc_cpe_credentials", indices = [Index("companyId"), Index(value = ["companyId", "family", "sortOrder"])])
+data class CpeCredentialEntity(
+    @PrimaryKey val id: String,
+    val companyId: String,
+    val family: String,
+    val username: String,
+    val encryptedSecret: String,
+    val sortOrder: Int,
+    val label: String,
+    val apiEnabled: Boolean,
+    val apiPort: Int,
+    val apiUseTls: Boolean,
+    val lastUsedMillis: Long
+)
+
 // --- Entity <-> Domain Mappers ---
+
+fun CpeCredentialEntity.toDomain() = com.example.noc.model.CpeCredentialProfile(
+    id = id, companyId = companyId,
+    family = enumValues<com.example.noc.model.CpeCredentialFamily>().firstOrNull { it.name == family } ?: com.example.noc.model.CpeCredentialFamily.ONT_HUAWEI_ZTE,
+    username = username, hasStoredSecret = encryptedSecret.isNotBlank(),
+    sortOrder = sortOrder, label = label, apiEnabled = apiEnabled, apiPort = apiPort,
+    apiUseTls = apiUseTls, lastUsedMillis = lastUsedMillis
+)
+fun com.example.noc.model.CpeCredentialProfile.toEntity(encryptedSecret: String) = CpeCredentialEntity(
+    id, companyId, family.name, username, encryptedSecret, sortOrder, label, apiEnabled, apiPort, apiUseTls, lastUsedMillis
+)
 
 fun NocRegion.toEntity() = NocRegionEntity(id, companyId, name, code, notes)
 fun NocRegionEntity.toDomain() = NocRegion(id, companyId, name, code, notes)

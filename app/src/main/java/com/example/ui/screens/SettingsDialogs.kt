@@ -80,45 +80,6 @@ fun ActorNameDialog(
 }
 
 @Composable
-fun CpeCredentialsDialog(
-    tpLink: String,
-    ubiquiti: String,
-    onu: String,
-    onSave: (String, String, String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var tp by remember(tpLink) { mutableStateOf(tpLink) }
-    var ub by remember(ubiquiti) { mutableStateOf(ubiquiti) }
-    var on by remember(onu) { mutableStateOf(onu) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Router, contentDescription = null, tint = EmeraldSecondary)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(tr("بيانات دخول CPE الافتراضية", "Default CPE Credentials"), fontWeight = FontWeight.Bold)
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(value = tp, onValueChange = { tp = it }, label = { Text("TP-Link / Router") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = ub, onValueChange = { ub = it }, label = { Text("Ubiquiti / Mimosa") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = on, onValueChange = { on = it }, label = { Text("Fiber ONU / OLT") }, modifier = Modifier.fillMaxWidth())
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onSave(tp, ub, on); onDismiss() }) { Text(tr("حفظ", "Save")) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(tr("إلغاء", "Cancel")) }
-        }
-    )
-}
-
-@Composable
 fun PrintTemplateEditorDialog(
     headerTitle: String,
     footerMessage: String,

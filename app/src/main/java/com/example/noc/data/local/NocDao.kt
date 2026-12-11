@@ -141,6 +141,25 @@ interface NocDao {
     @Query("DELETE FROM noc_device_credentials WHERE id = :id AND companyId = :companyId")
     suspend fun deleteCredential(id: String, companyId: String)
 
+    // --- Phase 7B.4: Subscriber-device (CPE/ONT) credential profiles ---
+    @Query("SELECT * FROM noc_cpe_credentials ORDER BY companyId ASC, family ASC, sortOrder ASC")
+    fun observeAllCpeCredentials(): Flow<List<CpeCredentialEntity>>
+
+    @Query("SELECT * FROM noc_cpe_credentials WHERE id = :id LIMIT 1")
+    suspend fun getCpeCredentialById(id: String): CpeCredentialEntity?
+
+    @Query("SELECT * FROM noc_cpe_credentials WHERE companyId = :companyId ORDER BY family ASC, sortOrder ASC")
+    suspend fun getCpeCredentialsByCompany(companyId: String): List<CpeCredentialEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCpeCredential(entity: CpeCredentialEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCpeCredentials(entities: List<CpeCredentialEntity>)
+
+    @Query("DELETE FROM noc_cpe_credentials WHERE id = :id AND companyId = :companyId")
+    suspend fun deleteCpeCredential(id: String, companyId: String)
+
     // --- FTTH / ODN: OLTs, PON Ports, Splitters, Boxes, Box Ports, ONUs, Optical Readings ---
     @Query("SELECT * FROM noc_olts ORDER BY name ASC")
     fun observeAllOlts(): Flow<List<OltDeviceEntity>>

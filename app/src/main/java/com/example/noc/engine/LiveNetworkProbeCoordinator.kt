@@ -118,9 +118,14 @@ class LiveNetworkProbeCoordinator(
     private fun suspectedOutcome(node: NocNode, gate: ProbeOutcome, now: Long): NodeProbeOutcome {
         val nextFailures = node.consecutiveFailures + 1
         val assessment = OutageAssessment.assess(gate.state, nextFailures, routeVerified())
+        // Phase 7B.4: authentication/protocol failures are NOT packet loss.
+        // Only reachability states (UNREACHABLE/TIMEOUT) synthesize loss=100;
+        // AUTH_FAILED/UNSUPPORTED keep the last measured loss (stale, MISSING_INTERIM)
+        // and are kept DEGRADED by the RCA consecutive-failure rule instead.
+        val isReachabilityFailure = gate.state == ConnectivityState.UNREACHABLE || gate.state == ConnectivityState.TIMEOUT
         val updated = node.copy(
             state = NocNodeState.DEGRADED,
-            packetLossPct = 100.0,
+            packetLossPct = if (isReachabilityFailure) 100.0 else node.packetLossPct,
             freshness = if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN,
             telemetryQuality = TelemetryQuality.MISSING_INTERIM,
             consecutiveFailures = nextFailures
@@ -486,7 +491,9 @@ class LiveNetworkProbeCoordinator(
                     // Fail-closed BEFORE any traffic: no pin, no connection attempt at all.
                     if (credential.sshHostKeyPin.isBlank()) {
                         val assessment = OutageAssessment.assess(ConnectivityState.AUTH_FAILED, node.consecutiveFailures + 1, routeVerified())
-                        val updated = node.copy(state = NocNodeState.DEGRADED, packetLossPct = 100.0, consecutiveFailures = node.consecutiveFailures + 1)
+                        // Phase 7B.4: missing pin is an auth/config failure, not packet loss;
+                        // keep last measured loss + MISSING_INTERIM (RCA keeps DEGRADED via failure count).
+                        val updated = node.copy(state = NocNodeState.DEGRADED, consecutiveFailures = node.consecutiveFailures + 1, telemetryQuality = TelemetryQuality.MISSING_INTERIM)
                         val pt = TelemetryPoint(
                             timestampMillis = now, nodeId = node.id,
                             rxMbps = updated.rxMbps, txMbps = updated.txMbps,

@@ -28,6 +28,8 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Info
@@ -100,6 +102,9 @@ fun SettingsScreen(
     viewModel: MainErpViewModel,
     onOpenFeatureStories: () -> Unit = {},
     onExitGuestMode: () -> Unit = {},
+    onOpenCpeCredentials: () -> Unit = {},
+    onOpenPortalMessaging: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -128,7 +133,6 @@ fun SettingsScreen(
     fun matches(vararg keys: String) = q.isEmpty() || keys.any { it.lowercase().contains(q) }
 
     var showActorDialog by remember { mutableStateOf(false) }
-    var showCpeDialog by remember { mutableStateOf(false) }
     var showPrintTemplateDialog by remember { mutableStateOf(false) }
     var showPermissionsDialog by remember { mutableStateOf(false) }
     var showSupportDialog by remember { mutableStateOf(false) }
@@ -246,6 +250,42 @@ fun SettingsScreen(
                 }
             }
 
+            // 1b. Communications & Notifications (Phase 7B.4 audit: rows existed in original settings)
+            if (matches("تواصل", "واتساب", "تلغرام", "قوالب", "جدولة", "إشعارات", "whatsapp", "telegram", "templates", "notifications", "schedule")) {
+                item { SectionHeader(title = tr("التواصل والإشعارات", "Communications & Notifications")) }
+                item {
+                    ErpCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Chat, contentDescription = null, tint = EmeraldSecondary, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tr("واتساب وتلغرام", "WhatsApp & Telegram"), fontWeight = FontWeight.SemiBold)
+                                Text(tr("القوالب • الجدولة", "Templates • Scheduling"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CompactOutlinedButton(text = tr("فتح", "Open"), onClick = onOpenPortalMessaging, modifier = Modifier.testTag("open_portal_messaging_btn"))
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Notifications, contentDescription = null, tint = EmeraldSecondary, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tr("إشعاراتي", "My Notifications"), fontWeight = FontWeight.SemiBold)
+                                Text(tr("المال • الأجهزة", "Finance • Devices"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CompactOutlinedButton(text = tr("فتح", "Open"), onClick = onOpenNotifications, modifier = Modifier.testTag("open_notifications_btn"))
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            tr("القوالب والإرسال المحلي موجودان في شاشة الرسائل؛ الإرسال الخارجي الفعلي يتطلب بوابة المزوّد ولا يُخترع هنا.", "Local templates & messaging live in the Messaging screen; actual external sending requires a provider gateway and is not invented here."),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             // 2. Data & Devices Section (البيانات والأجهزة)
             if (matches("بيانات", "إكسل", "اكسل", "csv", "drive", "cpe", "tp-link", "ubiquiti", "onu", "نسخ", "عتبات", "مزود", "backup", "data", "device")) {
                 item { SectionHeader(title = tr("البيانات والأجهزة", "Data & Devices")) }
@@ -296,14 +336,18 @@ fun SettingsScreen(
                             Icon(Icons.Filled.Router, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(tr("بيانات دخول CPE الافتراضية", "Default CPE Credentials"), fontWeight = FontWeight.SemiBold)
-                                Text("TP-Link: ${prefs.cpeTpLinkCreds} · UBNT: ${prefs.cpeUbiquitiCreds}", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tr("بيانات دخول ONU / Ubiquiti / TP-Link", "ONU / Ubiquiti / TP-Link Login Credentials"), fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    tr("ملفات اعتماد مرتبة مشفّرة لكل عائلة جهاز — لا تُعرض كلمات المرور", "Ordered encrypted credential profiles per device family — passwords never shown"),
+                                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             CompactOutlinedButton(
-                                text = tr("تعديل", "Edit"),
+                                text = tr("فتح", "Open"),
                                 enabled = state.rolePermissions.canManageNocTopology || state.rolePermissions.canManageCompanySettings,
-                                onClick = { showCpeDialog = true }
+                                onClick = onOpenCpeCredentials,
+                                modifier = Modifier.testTag("open_cpe_credentials_btn")
                             )
                         }
 
@@ -644,16 +688,6 @@ fun SettingsScreen(
             currentName = prefs.customActorName,
             onSave = { viewModel.updateCustomActorName(it) },
             onDismiss = { showActorDialog = false }
-        )
-    }
-
-    if (showCpeDialog) {
-        CpeCredentialsDialog(
-            tpLink = prefs.cpeTpLinkCreds,
-            ubiquiti = prefs.cpeUbiquitiCreds,
-            onu = prefs.cpeOnuCreds,
-            onSave = { tp, ub, on -> viewModel.updateCpeCredentials(tp, ub, on) },
-            onDismiss = { showCpeDialog = false }
         )
     }
 

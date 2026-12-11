@@ -94,6 +94,10 @@ object RootCauseAnalyzer {
                 n.packetLossPct >= 8.0 || n.latencyMs >= 120L || n.temperatureC >= 68.0 ||
                     n.signalDbm <= -78 || n.ccqPercent in 1..72 || n.opticalRxDbm <= -26.5 ->
                     NocNodeState.DEGRADED
+                // Phase 7B.4: auth/protocol failures (consecutive failures without a
+                // measured point) stay DEGRADED without inventing packet loss.
+                n.consecutiveFailures >= 1 && n.telemetryQuality == TelemetryQuality.MISSING_INTERIM ->
+                    NocNodeState.DEGRADED
                 else -> NocNodeState.ONLINE
             }
             resolvedStateMap[n.id] = st
