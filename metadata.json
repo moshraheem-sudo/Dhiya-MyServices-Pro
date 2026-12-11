@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix MyServices Pro",
+  "description": "نظام إدارة شركات ومزودي خدمات الإنترنت (ISP ERP) المتكامل لإدارة المشتركين والباقات والمحاسبة والمبيعات والمخزون والشبكات وبوابة المشترك والمساعد الذكي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

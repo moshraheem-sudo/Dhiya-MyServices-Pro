@@ -1,0 +1,18 @@
+# Phase 7A recovery checkpoint (pre-change)
+Date: 2026-12-11. Project: D:\App Kotline\myservices-pro (NOT a git repo: `git status` fatal).
+Build: namespace com.example; applicationId com.aistudio.applet.kkkgsn (matches app/google-services.json package_name). Phase6 report claim com.aistudio.myservices.erp is WRONG — discrepancy recorded, identity NOT changed (Phase7A req 8).
+Stack: Kotlin 2.4.21, AGP 9.1.1, Compose BOM 2024.09.00, Room 2.7.0, OkHttp 4.10.0, Firebase BOM 35.1.0, minSdk24/target36/compile36, versionCode1/1.0.
+Existing: ERP/Firestore+Guest, Room NOC v3 (29 tables), MikroTik REST+Binary(8728/8729), SNMP BER v2c/v3, OLT drivers (Huawei/ZTE/BDCOM/C-Data/HSGQ/V-SOL; NSC_RTV unsupported), LanReachabilityMonitor, LiveNetworkProbeCoordinator, KeystoreCredentialVault (KS1 AES-GCM, JVM1 test fallback), backup secret-exclusion. Tests: NocEngine/Phase3/4/5/6 (Phase6 report: 41/41).
+Known issues found pre-change:
+- Subscriber.password serialized to Firestore: ErpModels.kt:333,380 toCreateMap; ErpRepository.kt:418; firestore.rules allows 'password' key (optStr 80) + hasOnly lists.
+- Android backup: allowBackup=true, backup_rules.xml empty sample, data_extraction_rules.xml empty sample -> Room DB/Keystore-adjacent files may auto-backup.
+- Firestore company isolation: user-scoped only (isOwner); companyId is any 1-128 string, no existence/ownership check vs companies subcollection.
+- No unified DeviceTransport; probes scattered (NetworkProbeHelper, MikroTikChannels, RealSnmpClient, LanReachabilityMonitor). SSH: no SSH library in deps (only contracts/adapters stubs).
+- RE-01..RE-11 in KOTLIN_PARITY_AND_RE_GAP_AUDIT.md stale vs recovered evidence (20-min/1h/30-60 claims false on phone; VPN pipe = app relay not WireGuard; SNMP original = v2c GET only).
+Plan: additive noc.transport package (direct+disabled/loopback relay+routing+SSH allowlist), RE correction doc+registry provenance, password/backup/rules remediation, Phase7A tests; preserve all screens/ERP. Providers+production remote BLOCKED.
+
+## Phase 7A complete (2026-12-11)
+Added: noc/transport/DeviceTransport.kt (ConnectivityState 8-state, OutageAssessment never-outage rules, DirectDeviceTransport, Disabled/Loopback fixtures, RoutingDeviceTransport), RelayAndSsh.kt (HttpRelayDeviceTransport fail-closed own-broker shape, WsRelay posture delegating to HTTP, ReadOnlyCommandPolicy, UnavailableSshExecutor honest UNSUPPORTED). MikroTik/SNMP stacks unchanged/reused.
+Security: Subscriber.password removed from ErpModels.toCreateMap + ErpRepository update + deprecated local-only + UI PasswordVisualTransformation/local-only label; firestore.rules rejects 'password', removes from hasOnly, adds belongsToUserCompany() (exists companies doc) applied to packages/subscribers create+update; AndroidManifest allowBackup=false + backup/data-extraction excludes for myservices_noc_persistent.db* + noc_device_credentials.xml.
+RE: docs/RE_REGISTER_CORRECTED.md (RE-01..11 ORIGINAL_CLIENT vs SERVER_UNKNOWN vs INDEPENDENT); registry provenance values added + VPN/scheduler text corrected (no WireGuard, no 20-min phone fallback, no 1h suppression, no 30/60 phone scheduler).
+Verify: local.properties sdk.dir=D:/Android/Sdk created (was missing); debug.keystore copied from ~/.android (was missing, build config unchanged). Tests 50/50 pass (41 prior + 9 Phase7A). APK: app/build/outputs/apk/debug/app-debug.apk 32MB sha256 73bb247dcc546ae36e986acc5142a6b64eda1c01cac491b3747d74b7a5aeb08c. Device install: FAILED INSTALL_FAILED_USER_RESTRICTED (user-restricted install on phone; foreground was a game, not disturbed). applicationId unchanged com.aistudio.applet.kkkgsn.

@@ -1,0 +1,649 @@
+package com.example.noc.engine
+
+import com.example.core.utils.NetworkProbeHelper
+import com.example.core.utils.ProbeResult
+import com.example.data.model.Subscriber
+import com.example.noc.adapters.MikroTikBinaryApiChannel
+import com.example.noc.adapters.MikroTikRestTransportChannel
+import com.example.noc.adapters.MikroTikTelemetryBundle
+import com.example.noc.adapters.RealSnmpClient
+import com.example.noc.contracts.AlertSuppressionPolicy
+import com.example.noc.contracts.CompanyApiOutcome
+import com.example.noc.contracts.DeviceReadingUploadPayload
+import com.example.noc.contracts.MikroTikProtocolKind
+import com.example.noc.contracts.ProbeSchedulerContract
+import com.example.noc.contracts.RouterOsCredentialHandle
+import com.example.noc.contracts.SnmpTargetSpec
+import com.example.noc.contracts.SnmpVersion
+import com.example.noc.contracts.SpecProvenance
+import com.example.noc.contracts.SweepScheduleConfig
+import com.example.noc.model.DataFreshness
+import com.example.noc.model.DeviceCredentialProfile
+import com.example.noc.model.ManagementProtocol
+import com.example.noc.model.NocNode
+import com.example.noc.model.NocNodeState
+import com.example.noc.model.PppoeSession
+import com.example.noc.model.TelemetryPoint
+import com.example.noc.model.TelemetryQuality
+import com.example.noc.model.TelemetrySource
+import com.example.noc.repository.PersistentNocRepository
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
+import com.example.noc.adapters.FiberOltDriverRegistry
+import com.example.noc.adapters.SnmpV3AuthConfig
+import com.example.noc.model.MonitoringProfile
+import com.example.noc.model.MonitoringRunRecord
+import com.example.noc.model.MonitoringRunState
+import com.example.noc.model.OltDevice
+import com.example.noc.model.OnuDevice
+import com.example.noc.model.OpticalReadingSample
+import com.example.noc.model.PonPort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
+
+data class ProbeRetryPolicy(
+    val maxAttempts: Int = 2,
+    val initialBackoffMs: Long = 120L,
+    val failureThresholdBeforeOffline: Int = 2,
+    val timeoutMs: Int = 2500
+)
+
+data class NodeProbeOutcome(
+    val node: NocNode,
+    val point: TelemetryPoint,
+    val collectedSessions: List<PppoeSession> = emptyList(),
+    val summary: String
+)
+
+/**
+ * Bounded concurrent LAN / RouterOS / SNMP / OLT probe coordinator with configurable MonitoringProfile,
+ * timeout protection, retry backoff, persistent MonitoringRunRecord history, and alert sync.
+ * Keeps unconfirmed RE-09 original background cadence unassigned (null, AWAITING_RE_SPEC).
+ */
+class LiveNetworkProbeCoordinator(
+    private val persistentRepo: PersistentNocRepository,
+    private val restClient: MikroTikRestTransportChannel = MikroTikRestTransportChannel(),
+    private val binaryPlainClient: MikroTikBinaryApiChannel = MikroTikBinaryApiChannel(MikroTikProtocolKind.BINARY_API_8728),
+    private val binaryTlsClient: MikroTikBinaryApiChannel = MikroTikBinaryApiChannel(MikroTikProtocolKind.BINARY_API_TLS_8729),
+    private val snmpClient: RealSnmpClient = RealSnmpClient(),
+    private val retryPolicy: ProbeRetryPolicy = ProbeRetryPolicy(),
+    private val lanProber: suspend (String) -> ProbeResult = { host -> NetworkProbeHelper.probeHost(host) }
+) : ProbeSchedulerContract {
+
+    override val scheduleConfig: SweepScheduleConfig = SweepScheduleConfig(
+        daytimeIntervalMinutes = null,
+        nighttimeIntervalMinutes = null,
+        liveDetailRefreshSeconds = null,
+        maxConcurrentProbes = 4,
+        provenance = SpecProvenance.AWAITING_RE_SPEC
+    )
+
+    override val suppressionPolicy: AlertSuppressionPolicy = AlertSuppressionPolicy(
+        cooldownWindowMinutes = null,
+        enforceSingleOpenMaintenanceTicketPerNode = false,
+        provenance = SpecProvenance.AWAITING_RE_SPEC
+    )
+
+    private val _isSweepRunning = MutableStateFlow(false)
+    override val isSweepRunning: StateFlow<Boolean> = _isSweepRunning.asStateFlow()
+
+    private val sweepMutex = Mutex()
+    @Volatile
+    private var activeSweepJob: Job? = null
+    private var observedNodeId: String? = null
+
+    fun cancelActiveSweep(): Boolean {
+        val job = activeSweepJob ?: return false
+        job.cancel()
+        return true
+    }
+
+    override suspend fun triggerCoordinatorSweep(companyId: String): Result<Int> {
+        val snap = persistentRepo.observeLiveSnapshot().first()
+        val companyNodes = snap.nodes.filter { it.companyId == companyId }
+        val activeProfile = snap.monitoringProfiles.firstOrNull { it.companyId == companyId && it.active }
+        if (companyNodes.isEmpty() && snap.olts.none { it.companyId == companyId }) return Result.success(0)
+        return runProfiledSweep(
+            companyId = companyId,
+            profile = activeProfile,
+            nodes = companyNodes,
+            olts = snap.olts.filter { it.companyId == companyId },
+            existingPorts = snap.ponPorts.filter { it.companyId == companyId },
+            existingOnus = snap.onus.filter { it.companyId == companyId },
+            credentials = snap.credentialProfiles.filter { it.companyId == companyId },
+            subscribers = emptyList()
+        ).map { it.reachableCount }
+    }
+
+    suspend fun runBoundedSweep(
+        companyId: String,
+        nodes: List<NocNode>,
+        credentials: List<DeviceCredentialProfile>,
+        subscribers: List<Subscriber>
+    ): Result<Int> {
+        return runProfiledSweep(
+            companyId = companyId,
+            profile = null,
+            nodes = nodes,
+            olts = emptyList(),
+            existingPorts = emptyList(),
+            existingOnus = emptyList(),
+            credentials = credentials,
+            subscribers = subscribers
+        ).map { it.reachableCount }
+    }
+
+    suspend fun runProfiledSweep(
+        companyId: String,
+        profile: MonitoringProfile?,
+        nodes: List<NocNode>,
+        olts: List<OltDevice>,
+        existingPorts: List<PonPort>,
+        existingOnus: List<OnuDevice>,
+        credentials: List<DeviceCredentialProfile>,
+        subscribers: List<Subscriber>
+    ): Result<MonitoringRunRecord> {
+        val effectiveNodes = if (profile?.includeMikrotik == false) {
+            nodes.filter { !it.vendor.contains("mikrotik", ignoreCase = true) }
+        } else nodes
+        val effectiveOlts = if (profile?.includeOlts == false) emptyList() else olts
+        val startedAt = System.currentTimeMillis()
+        val runId = "run_${UUID.randomUUID().toString().take(8)}"
+        val profileName = profile?.name ?: "Default Bounded Sweep"
+        val profileId = profile?.id ?: "default"
+
+        val maxConc = (profile?.maxConcurrency ?: scheduleConfig.maxConcurrentProbes).coerceIn(1, 8)
+        val effectivePolicy = ProbeRetryPolicy(
+            maxAttempts = (profile?.retryAttempts ?: retryPolicy.maxAttempts).coerceIn(1, 4),
+            initialBackoffMs = (profile?.retryBackoffMs ?: retryPolicy.initialBackoffMs).coerceIn(20L, 2000L),
+            failureThresholdBeforeOffline = retryPolicy.failureThresholdBeforeOffline,
+            timeoutMs = (profile?.timeoutMs ?: retryPolicy.timeoutMs).coerceIn(300, 15000)
+        )
+
+        if (effectiveNodes.isEmpty() && effectiveOlts.isEmpty()) {
+            val emptyRun = MonitoringRunRecord(
+                id = runId, companyId = companyId, profileId = profileId, profileName = profileName,
+                state = MonitoringRunState.COMPLETED, targetsProbed = 0, reachableCount = 0,
+                failedCount = 0, unsupportedCount = 0, durationMs = 0L,
+                summaryLog = "No eligible targets in company $companyId", startedAtMillis = startedAt, finishedAtMillis = startedAt
+            )
+            persistentRepo.saveMonitoringRun(emptyRun)
+            return Result.success(emptyRun)
+        }
+
+        if (!sweepMutex.tryLock()) {
+            return Result.failure(IllegalStateException("A monitoring sweep is already in progress"))
+        }
+        activeSweepJob = currentCoroutineContext()[Job]
+        _isSweepRunning.value = true
+        persistentRepo.saveMonitoringRun(
+            MonitoringRunRecord(
+                id = runId, companyId = companyId, profileId = profileId, profileName = profileName,
+                state = MonitoringRunState.RUNNING, targetsProbed = effectiveNodes.size + effectiveOlts.size,
+                reachableCount = 0, failedCount = 0, unsupportedCount = 0, durationMs = 0L,
+                summaryLog = "Running bounded probes (concurrency=$maxConc, timeout=${effectivePolicy.timeoutMs}ms, retries=${effectivePolicy.maxAttempts})",
+                startedAtMillis = startedAt
+            )
+        )
+
+        return try {
+            val semaphore = Semaphore(maxConc)
+            val nodeOutcomes = coroutineScope {
+                effectiveNodes.map { node ->
+                    async {
+                        semaphore.withPermit {
+                            val matchingCred = credentials.firstOrNull {
+                                it.host.equals(node.ipAddress, ignoreCase = true)
+                            }
+                            val secret = matchingCred?.let { persistentRepo.resolveDecryptedSecret(it.id) }.orEmpty()
+                            probeSingleNodeWithRetry(node, matchingCred, secret, effectivePolicy)
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            if (nodeOutcomes.isNotEmpty()) {
+                persistentRepo.recordMeasuredTelemetry(
+                    companyId = companyId,
+                    updatedNodes = nodeOutcomes.map { it.node },
+                    points = nodeOutcomes.map { it.point },
+                    measuredSessions = nodeOutcomes.flatMap { it.collectedSessions },
+                    companySubscribers = subscribers
+                )
+            }
+
+            var oltReachable = 0
+            var oltFailed = 0
+            var oltUnsupported = 0
+            val oltLogs = mutableListOf<String>()
+
+            if (effectiveOlts.isNotEmpty()) {
+                coroutineScope {
+                    effectiveOlts.map { olt ->
+                        async {
+                            semaphore.withPermit {
+                                val driver = FiberOltDriverRegistry.createDriver(olt.vendor, snmpClient)
+                                if (!olt.capabilities.isOltSupported) {
+                                    oltUnsupported++
+                                    oltLogs += "${olt.name}: UNSUPPORTED (${olt.vendor.labelAr})"
+                                } else {
+                                    val cred = credentials.firstOrNull { it.id == olt.credentialProfileId }
+                                        ?: credentials.firstOrNull { it.host.equals(olt.host, ignoreCase = true) }
+                                    val secret = cred?.let { persistentRepo.resolveDecryptedSecret(it.id) }.orEmpty()
+                                    val ver = if (olt.protocol == ManagementProtocol.SNMPV3) SnmpVersion.V3_AUTH_PRIV else SnmpVersion.V2C
+                                    val secRef = cred?.username?.takeIf { it.isNotBlank() }
+                                        ?: if (ver == SnmpVersion.V3_AUTH_PRIV) "noc_readonly" else "public"
+                                    if (ver == SnmpVersion.V3_AUTH_PRIV) {
+                                        snmpClient.registerV3Config(
+                                            secRef,
+                                            SnmpV3AuthConfig(secRef, secret, secret, useSha256 = true, useAesPriv = true)
+                                        )
+                                    }
+                                    val target = SnmpTargetSpec(olt.host, olt.port, ver, secRef)
+                                    val report = withTimeoutOrNull(effectivePolicy.timeoutMs.toLong()) {
+                                        driver.probeFullSnapshot(olt, targetOverride = target)
+                                    }
+                                    if (report == null) {
+                                        oltFailed++
+                                        oltLogs += "${olt.name}: Timeout after ${effectivePolicy.timeoutMs}ms"
+                                    } else {
+                                        val now = System.currentTimeMillis()
+                                        val (mergedOlt, mergedPorts, mergedOnus) = FiberOltDriverRegistry.mergeProbeIntoOltState(
+                                            olt, report,
+                                            existingPorts.filter { it.oltId == olt.id },
+                                            existingOnus.filter { it.oltId == olt.id },
+                                            now
+                                        )
+                                        persistentRepo.saveOlt(mergedOlt, subscribers)
+                                        if (mergedPorts.isNotEmpty()) persistentRepo.savePonPorts(mergedPorts, subscribers)
+                                        val samples = mergedOnus.mapNotNull { u ->
+                                            if (u.freshness != DataFreshness.MEASURED) null
+                                            else OpticalReadingSample(
+                                                id = "opt_${u.id}_${now}", companyId = companyId, oltId = olt.id,
+                                                ponPortId = u.ponPortId, onuId = u.id, timestampMillis = now,
+                                                rxPowerDbm = u.rxPowerDbm, txPowerDbm = u.txPowerDbm,
+                                                oltRxDbm = u.oltRxDbm, temperatureC = u.temperatureC, voltageV = u.voltageV,
+                                                source = if (ver == SnmpVersion.V3_AUTH_PRIV) TelemetrySource.SNMPV3_POLL else TelemetrySource.SNMPV2C_POLL,
+                                                freshness = DataFreshness.MEASURED
+                                            )
+                                        }
+                                        persistentRepo.saveOnusAndOpticalSamples(companyId, mergedOnus, samples, subscribers)
+                                        if (report.freshness == DataFreshness.MEASURED) oltReachable++ else oltFailed++
+                                        oltLogs += "${olt.name}: ${report.freshness.name}"
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+
+            persistentRepo.syncCompanyAlerts(companyId, subscribers, profile)
+
+            val finishedAt = System.currentTimeMillis()
+            val reachTotal = nodeOutcomes.count { it.node.rawReachable } + oltReachable
+            val failTotal = nodeOutcomes.count { !it.node.rawReachable } + oltFailed
+            val totalTargets = nodeOutcomes.size + effectiveOlts.size
+            val runState = when {
+                reachTotal == 0 && failTotal > 0 -> MonitoringRunState.FAILED
+                failTotal > 0 || oltUnsupported > 0 -> MonitoringRunState.PARTIAL
+                else -> MonitoringRunState.COMPLETED
+            }
+            val finalRecord = MonitoringRunRecord(
+                id = runId,
+                companyId = companyId,
+                profileId = profileId,
+                profileName = profileName,
+                state = runState,
+                targetsProbed = totalTargets,
+                reachableCount = reachTotal,
+                failedCount = failTotal,
+                unsupportedCount = oltUnsupported,
+                durationMs = (finishedAt - startedAt).coerceAtLeast(1L),
+                summaryLog = (nodeOutcomes.map { "${it.node.name}: ${it.summary}" } + oltLogs).joinToString(" | ").take(600),
+                startedAtMillis = startedAt,
+                finishedAtMillis = finishedAt
+            )
+            persistentRepo.saveMonitoringRun(finalRecord)
+            Result.success(finalRecord)
+        } catch (ce: CancellationException) {
+            val finishedAt = System.currentTimeMillis()
+            withContext(NonCancellable) {
+                persistentRepo.saveMonitoringRun(
+                    MonitoringRunRecord(
+                        id = runId, companyId = companyId, profileId = profileId, profileName = profileName,
+                        state = MonitoringRunState.CANCELLED, targetsProbed = effectiveNodes.size + effectiveOlts.size,
+                        reachableCount = 0, failedCount = 0, unsupportedCount = 0,
+                        durationMs = (finishedAt - startedAt).coerceAtLeast(1L),
+                        summaryLog = "Sweep cancelled by operator or lifecycle event",
+                        startedAtMillis = startedAt, finishedAtMillis = finishedAt
+                    )
+                )
+            }
+            throw ce
+        } catch (t: Throwable) {
+            val finishedAt = System.currentTimeMillis()
+            persistentRepo.saveMonitoringRun(
+                MonitoringRunRecord(
+                    id = runId, companyId = companyId, profileId = profileId, profileName = profileName,
+                    state = MonitoringRunState.FAILED, targetsProbed = effectiveNodes.size + effectiveOlts.size,
+                    reachableCount = 0, failedCount = effectiveNodes.size + effectiveOlts.size, unsupportedCount = 0,
+                    durationMs = (finishedAt - startedAt).coerceAtLeast(1L),
+                    summaryLog = "Sweep error: ${t.message ?: "unknown"}",
+                    startedAtMillis = startedAt, finishedAtMillis = finishedAt
+                )
+            )
+            Result.failure(t)
+        } finally {
+            activeSweepJob = null
+            _isSweepRunning.value = false
+            if (sweepMutex.isLocked) sweepMutex.unlock()
+        }
+    }
+
+    suspend fun probeSingleNodeAndPersist(
+        node: NocNode,
+        credential: DeviceCredentialProfile?,
+        secretOverride: String?,
+        subscribers: List<Subscriber>
+    ): NodeProbeOutcome {
+        val resolvedSecret = secretOverride ?: credential?.let { persistentRepo.resolveDecryptedSecret(it.id) }.orEmpty()
+        val outcome = probeSingleNodeWithRetry(node, credential, resolvedSecret, retryPolicy)
+        persistentRepo.recordMeasuredTelemetry(
+            companyId = node.companyId,
+            updatedNodes = listOf(outcome.node),
+            points = listOf(outcome.point),
+            measuredSessions = outcome.collectedSessions,
+            companySubscribers = subscribers,
+            replaceNasSessionsForNodeId = if (outcome.collectedSessions.isNotEmpty()) node.id else null
+        )
+        persistentRepo.syncCompanyAlerts(node.companyId, subscribers)
+        return outcome
+    }
+
+    suspend fun probeSingleNodeWithRetry(
+        node: NocNode,
+        credential: DeviceCredentialProfile?,
+        secret: String,
+        policy: ProbeRetryPolicy = retryPolicy
+    ): NodeProbeOutcome {
+        var attempt = 0
+        var lastOutcome: NodeProbeOutcome? = null
+        while (attempt < policy.maxAttempts.coerceAtLeast(1)) {
+            val res = withTimeoutOrNull(policy.timeoutMs.toLong()) {
+                attemptProbeOnce(node, credential, secret)
+            } ?: timeoutOutcome(node, policy.timeoutMs, policy.failureThresholdBeforeOffline)
+            lastOutcome = res
+            val probeSucceeded = res.point.packetLossPct < 100.0 && res.node.state == NocNodeState.ONLINE
+            if (probeSucceeded) return res
+            attempt++
+            if (attempt < policy.maxAttempts) {
+                delay(policy.initialBackoffMs * attempt)
+            }
+        }
+        return lastOutcome ?: timeoutOutcome(node, policy.timeoutMs, policy.failureThresholdBeforeOffline)
+    }
+
+    private fun timeoutOutcome(node: NocNode, timeoutMs: Int, failureThreshold: Int): NodeProbeOutcome {
+        val now = System.currentTimeMillis()
+        val nextFailures = node.consecutiveFailures + 1
+        val isOfflineNow = nextFailures >= failureThreshold.coerceAtLeast(1)
+        val updated = node.copy(
+            rawReachable = !isOfflineNow && node.rawReachable,
+            state = if (isOfflineNow) NocNodeState.OFFLINE else NocNodeState.DEGRADED,
+            telemetryQuality = TelemetryQuality.MISSING_INTERIM,
+            packetLossPct = 100.0,
+            freshness = if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN,
+            consecutiveFailures = nextFailures
+        )
+        val pt = TelemetryPoint(
+            timestampMillis = now, nodeId = node.id, rxMbps = updated.rxMbps, txMbps = updated.txMbps,
+            latencyMs = updated.latencyMs, packetLossPct = 100.0, signalDbm = updated.signalDbm,
+            temperatureC = updated.temperatureC, quality = TelemetryQuality.MISSING_INTERIM,
+            source = updated.telemetrySource, freshness = updated.freshness
+        )
+        return NodeProbeOutcome(updated, pt, summary = "Probe timeout (${timeoutMs}ms)")
+    }
+
+    private suspend fun attemptProbeOnce(
+        node: NocNode,
+        credential: DeviceCredentialProfile?,
+        secret: String
+    ): NodeProbeOutcome {
+        val now = System.currentTimeMillis()
+        val proto = credential?.protocol ?: node.managementProtocol
+
+        when (proto) {
+            ManagementProtocol.ROUTEROS_REST,
+            ManagementProtocol.ROUTEROS_API_PLAIN,
+            ManagementProtocol.ROUTEROS_API_TLS -> {
+                if (credential != null && secret.isNotBlank()) {
+                    val outcome = executeRouterOsBundle(
+                        host = credential.host.ifBlank { node.ipAddress },
+                        port = credential.port,
+                        protocol = proto,
+                        username = credential.username,
+                        secret = secret
+                    )
+                    if (outcome is CompanyApiOutcome.Success) {
+                        val b = outcome.data
+                        val primarySig = b.wirelessStations.firstOrNull()?.signalStrengthDbm ?: node.signalDbm
+                        val primaryCcq = b.wirelessStations.firstOrNull()?.txCcqPct ?: node.ccqPercent
+                        val mappedSessions = b.activeSessions.map { s ->
+                            s.copy(
+                                companyId = node.companyId,
+                                nasNodeId = node.id,
+                                siteId = node.siteId,
+                                sectorId = node.sectorId
+                            )
+                        }
+                        val updatedNode = node.copy(
+                            firmwareVersion = b.identity.routerOsVersion,
+                            rawReachable = true,
+                            state = NocNodeState.ONLINE,
+                            telemetrySource = TelemetrySource.ROUTEROS_API_RO,
+                            telemetryQuality = TelemetryQuality.VALID,
+                            cpuPct = b.identity.cpuLoadPct,
+                            memoryPct = computeMemPct(b),
+                            latencyMs = b.latencyMs.coerceAtLeast(1L),
+                            signalDbm = primarySig,
+                            ccqPercent = primaryCcq,
+                            lastPollMillis = now,
+                            freshness = DataFreshness.MEASURED,
+                            consecutiveFailures = 0,
+                            snmpProfileSummary = "${b.identity.identityName} (${b.identity.boardName})"
+                        )
+                        val pt = TelemetryPoint(
+                            timestampMillis = now,
+                            nodeId = node.id,
+                            rxMbps = updatedNode.rxMbps,
+                            txMbps = updatedNode.txMbps,
+                            latencyMs = updatedNode.latencyMs,
+                            packetLossPct = 0.0,
+                            signalDbm = updatedNode.signalDbm,
+                            temperatureC = updatedNode.temperatureC,
+                            quality = TelemetryQuality.VALID,
+                            source = TelemetrySource.ROUTEROS_API_RO,
+                            freshness = DataFreshness.MEASURED
+                        )
+                        return NodeProbeOutcome(
+                            node = updatedNode,
+                            point = pt,
+                            collectedSessions = mappedSessions,
+                            summary = "RouterOS ${b.identity.identityName}: CPU ${b.identity.cpuLoadPct}%, ${b.interfaces.size} interfaces, ${mappedSessions.size} PPPoE"
+                        )
+                    }
+                }
+            }
+
+            ManagementProtocol.SNMPV2C,
+            ManagementProtocol.SNMPV3 -> {
+                val target = SnmpTargetSpec(
+                    host = credential?.host?.ifBlank { node.ipAddress } ?: node.ipAddress,
+                    port = credential?.port ?: 161,
+                    version = if (proto == ManagementProtocol.SNMPV2C) SnmpVersion.V2C else SnmpVersion.V3_AUTH_PRIV,
+                    securityProfileRef = if (proto == ManagementProtocol.SNMPV2C) {
+                        secret.ifBlank { credential?.username ?: "public" }
+                    } else {
+                        credential?.username ?: "noc_readonly"
+                    }
+                )
+                if (proto == ManagementProtocol.SNMPV3 && credential != null && secret.isNotBlank()) {
+                    snmpClient.registerV3Config(
+                        credential.username,
+                        com.example.noc.adapters.SnmpV3AuthConfig(
+                            username = credential.username,
+                            authPassword = secret,
+                            privPassword = if (credential.snmpPrivProtocol == "AES") secret else "",
+                            useSha256 = credential.snmpPrivProtocol == "AES",
+                            useAesPriv = credential.snmpPrivProtocol == "AES"
+                        )
+                    )
+                }
+                when (val snmpOut = snmpClient.probeVendorMetrics(target, node.vendor)) {
+                    is CompanyApiOutcome.Success -> {
+                        val m = snmpOut.data
+                        val updatedNode = node.copy(
+                            rawReachable = true,
+                            state = NocNodeState.ONLINE,
+                            telemetrySource = if (proto == ManagementProtocol.SNMPV2C) TelemetrySource.SNMPV2C_POLL else TelemetrySource.SNMPV3_POLL,
+                            telemetryQuality = TelemetryQuality.VALID,
+                            temperatureC = m.temperatureC ?: node.temperatureC,
+                            signalDbm = m.wirelessSignalDbm ?: node.signalDbm,
+                            ccqPercent = m.wirelessCcqPct ?: node.ccqPercent,
+                            latencyMs = m.latencyMs.coerceAtLeast(1L),
+                            uptimeSeconds = (m.uptimeTicks ?: (node.uptimeSeconds * 100L)) / 100L,
+                            lastPollMillis = now,
+                            freshness = DataFreshness.MEASURED,
+                            consecutiveFailures = 0,
+                            snmpProfileSummary = buildString {
+                                append(m.sysName ?: node.name)
+                                if (m.voltageV != null) append(" · ${m.voltageV}V")
+                                if (m.unsupportedOids.isNotEmpty()) append(" · UNSUPPORTED(${m.unsupportedOids.size})")
+                            }
+                        )
+                        val pt = TelemetryPoint(
+                            timestampMillis = now,
+                            nodeId = node.id,
+                            rxMbps = updatedNode.rxMbps,
+                            txMbps = updatedNode.txMbps,
+                            latencyMs = updatedNode.latencyMs,
+                            packetLossPct = 0.0,
+                            signalDbm = updatedNode.signalDbm,
+                            temperatureC = updatedNode.temperatureC,
+                            quality = TelemetryQuality.VALID,
+                            source = updatedNode.telemetrySource,
+                            freshness = DataFreshness.MEASURED
+                        )
+                        return NodeProbeOutcome(
+                            node = updatedNode,
+                            point = pt,
+                            summary = "SNMP OK (${m.latencyMs}ms): ${m.sysName ?: node.ipAddress}"
+                        )
+                    }
+                    else -> Unit // fall through to LAN ICMP/TCP probe
+                }
+            }
+
+            ManagementProtocol.ICMP_TCP,
+            ManagementProtocol.AGENT_RELAY -> Unit
+        }
+
+        // Fallback / Direct ICMP-TCP Reachability Probe
+        val probe = lanProber(node.ipAddress)
+        val nextFailures = if (probe.reachable) 0 else node.consecutiveFailures + 1
+        val isOfflineNow = !probe.reachable && nextFailures >= retryPolicy.failureThresholdBeforeOffline
+        val nextState = when {
+            probe.reachable -> NocNodeState.ONLINE
+            isOfflineNow -> NocNodeState.OFFLINE
+            else -> NocNodeState.DEGRADED // transient single-failure grace
+        }
+        val freshness = if (probe.reachable) DataFreshness.MEASURED else if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN
+        val updatedNode = node.copy(
+            rawReachable = !isOfflineNow && (probe.reachable || node.rawReachable),
+            state = nextState,
+            telemetrySource = TelemetrySource.LAN_ICMP_TCP,
+            telemetryQuality = if (probe.reachable) TelemetryQuality.VALID else TelemetryQuality.MISSING_INTERIM,
+            latencyMs = if (probe.reachable) probe.latencyMs.coerceAtLeast(1L) else node.latencyMs,
+            packetLossPct = if (probe.reachable) 0.0 else 100.0,
+            lastPollMillis = if (probe.reachable) now else node.lastPollMillis,
+            freshness = freshness,
+            consecutiveFailures = nextFailures
+        )
+        val pt = TelemetryPoint(
+            timestampMillis = now,
+            nodeId = node.id,
+            rxMbps = updatedNode.rxMbps,
+            txMbps = updatedNode.txMbps,
+            latencyMs = updatedNode.latencyMs,
+            packetLossPct = updatedNode.packetLossPct,
+            signalDbm = updatedNode.signalDbm,
+            temperatureC = updatedNode.temperatureC,
+            quality = updatedNode.telemetryQuality,
+            source = TelemetrySource.LAN_ICMP_TCP,
+            freshness = freshness
+        )
+        return NodeProbeOutcome(node = updatedNode, point = pt, summary = probe.detail)
+    }
+
+    suspend fun executeRouterOsBundle(
+        host: String,
+        port: Int,
+        protocol: ManagementProtocol,
+        username: String,
+        secret: String
+    ): CompanyApiOutcome<MikroTikTelemetryBundle> {
+        val kind = when (protocol) {
+            ManagementProtocol.ROUTEROS_API_PLAIN -> MikroTikProtocolKind.BINARY_API_8728
+            ManagementProtocol.ROUTEROS_API_TLS -> MikroTikProtocolKind.BINARY_API_TLS_8729
+            else -> MikroTikProtocolKind.REST_V7_HTTPS
+        }
+        val handle = RouterOsCredentialHandle(
+            host = host.trim(),
+            port = port,
+            protocolKind = kind,
+            username = username.trim(),
+            useReadOnlyEnforced = true
+        )
+        return when (kind) {
+            MikroTikProtocolKind.REST_V7_HTTPS -> restClient.collectFullTelemetry(handle, secret)
+            MikroTikProtocolKind.BINARY_API_8728 -> binaryPlainClient.collectFullTelemetry(handle, secret)
+            MikroTikProtocolKind.BINARY_API_TLS_8729 -> binaryTlsClient.collectFullTelemetry(handle, secret)
+            MikroTikProtocolKind.SNMP -> CompanyApiOutcome.Unconfigured("Use RealSnmpClient for SNMP targets")
+        }
+    }
+
+    override fun startLiveDeviceObserver(deviceId: String) {
+        observedNodeId = deviceId
+    }
+
+    override fun stopLiveDeviceObserver(deviceId: String) {
+        if (observedNodeId == deviceId) observedNodeId = null
+    }
+
+    override suspend fun uploadReadingsBatch(readings: List<DeviceReadingUploadPayload>): CompanyApiOutcome<Int> {
+        // RE-01 / RE-09: Remote private upload endpoint awaits Blutter reverse-engineering confirmation.
+        return CompanyApiOutcome.Unconfigured("Remote readings upload awaits RE-01 / RE-09 specification.")
+    }
+
+    private fun computeMemPct(b: MikroTikTelemetryBundle): Int {
+        if (b.totalMemoryBytes <= 0L) return 0
+        val used = (b.totalMemoryBytes - b.identity.freeMemoryBytes).coerceAtLeast(0L)
+        return ((used * 100L) / b.totalMemoryBytes).toInt().coerceIn(0, 100)
+    }
+}

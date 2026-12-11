@@ -1,0 +1,534 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated ISP operator account, subscription status, and AI usage quota.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "planType": { "type": "string", "enum": ["TRIAL", "PRO", "ENTERPRISE"] },
+        "trialDaysLeft": { "type": "integer" },
+        "subscriptionStatus": { "type": "string", "enum": ["ACTIVE", "EXPIRING", "EXPIRED"] },
+        "extraSeats": { "type": "integer" },
+        "aiDailyCount": { "type": "integer" },
+        "aiLastResetDay": { "type": "string" },
+        "aiConsentAccepted": { "type": "boolean" },
+        "activationCode": { "type": "string" },
+        "biometricEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "planType", "trialDaysLeft", "subscriptionStatus", "extraSeats", "aiDailyCount", "aiLastResetDay", "aiConsentAccepted", "createdAt", "updatedAt"]
+    },
+    "RegisteredDevice": {
+      "title": "RegisteredDevice",
+      "description": "Device registered to the operator account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "model": { "type": "string" },
+        "currentDevice": { "type": "boolean" },
+        "lastActiveText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceName", "model", "currentDevice", "lastActiveText", "createdAt", "updatedAt"]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "ISP company workspace and provider configuration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "providerType": { "type": "string", "enum": ["LOCAL", "SAS4", "EARTHLINK", "NATIONAL_FTTH", "FIBERX", "MIKROTIK"] },
+        "subscriptionStatus": { "type": "string", "enum": ["ACTIVE", "EXPIRING", "EXPIRED"] },
+        "agentCode": { "type": "string" },
+        "portalEnabled": { "type": "boolean" },
+        "whatsappConnected": { "type": "boolean" },
+        "cashboxOpeningBalance": { "type": "number" },
+        "networkName": { "type": "string" },
+        "portalBio": { "type": "string" },
+        "supportPhone": { "type": "string" },
+        "whatsappNumber": { "type": "string" },
+        "facebookUrl": { "type": "string" },
+        "instagramHandle": { "type": "string" },
+        "telegramHandle": { "type": "string" },
+        "providerEndpoint": { "type": "string" },
+        "providerUsername": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "providerType", "subscriptionStatus", "agentCode", "portalEnabled", "whatsappConnected", "cashboxOpeningBalance", "createdAt", "updatedAt"]
+    },
+    "ServicePackage": {
+      "title": "ServicePackage",
+      "description": "Internet package pricing, cost, and portal visibility.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "name": { "type": "string" },
+        "providerType": { "type": "string" },
+        "speedMbps": { "type": "integer" },
+        "durationDays": { "type": "integer" },
+        "purchaseCost": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "subManagerPrice": { "type": "number" },
+        "portalVisible": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "portalDescription": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "name", "providerType", "speedMbps", "durationDays", "purchaseCost", "sellingPrice", "subManagerPrice", "portalVisible", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Subscriber": {
+      "title": "Subscriber",
+      "description": "ISP subscriber profile, subscription, network telemetry, and balance.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "username": { "type": "string" },
+        "phone": { "type": "string" },
+        "packageId": { "type": "string" },
+        "packageName": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "EXPIRED", "EXPIRING", "DISABLED", "SUSPENDED", "INACTIVE"] },
+        "online": { "type": "boolean" },
+        "withoutInternet": { "type": "boolean" },
+        "neglected": { "type": "boolean" },
+        "telegramLinked": { "type": "boolean" },
+        "debtAmount": { "type": "number" },
+        "creditBalance": { "type": "number" },
+        "fixedPrice": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "packagePrice": { "type": "number" },
+        "remainingDays": { "type": "integer" },
+        "expiryDateMillis": { "type": "integer" },
+        "downloadGb": { "type": "number" },
+        "uploadGb": { "type": "number" },
+        "nickname": { "type": "string" },
+        "password": { "type": "string" },
+        "managerId": { "type": "string" },
+        "managerName": { "type": "string" },
+        "area": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "macAddress": { "type": "string" },
+        "sessionDurationText": { "type": "string" },
+        "lastSeenText": { "type": "string" },
+        "deviceModel": { "type": "string" },
+        "sector": { "type": "string" },
+        "ponPort": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "fullName", "username", "phone", "packageId", "packageName", "status", "online", "withoutInternet", "neglected", "telegramLinked", "debtAmount", "creditBalance", "fixedPrice", "discountAmount", "packagePrice", "remainingDays", "expiryDateMillis", "downloadGb", "uploadGb", "createdAt", "updatedAt"]
+    },
+    "ScratchCard": {
+      "title": "ScratchCard",
+      "description": "Recharge card inventory and transfer status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "series": { "type": "string" },
+        "serialNumber": { "type": "string" },
+        "pinCode": { "type": "string" },
+        "packageId": { "type": "string" },
+        "packageName": { "type": "string" },
+        "cost": { "type": "number" },
+        "status": { "type": "string", "enum": ["UNUSED", "USED", "EXPIRED", "PENDING"] },
+        "assignedManagerId": { "type": "string" },
+        "assignedManagerName": { "type": "string" },
+        "usedBySubscriberId": { "type": "string" },
+        "usedBySubscriberName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "series", "serialNumber", "pinCode", "packageId", "packageName", "cost", "status", "createdAt", "updatedAt"]
+    },
+    "NetworkDevice": {
+      "title": "NetworkDevice",
+      "description": "Wireless and fiber networking device diagnostics record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "name": { "type": "string" },
+        "vendor": { "type": "string", "enum": ["MIKROTIK", "UBIQUITI", "TPLINK", "TENDA", "MIMOSA", "CISCO", "HUAWEI", "ZTE", "BDCOM", "CDATA", "HSGQ", "NSC_RTV", "OTHER"] },
+        "category": { "type": "string", "enum": ["WIRELESS", "FIBER_ONU", "FIBER_OLT"] },
+        "ipAddress": { "type": "string" },
+        "macAddress": { "type": "string" },
+        "online": { "type": "boolean" },
+        "signalDbm": { "type": "integer" },
+        "ccqPercent": { "type": "integer" },
+        "lanSpeedMbps": { "type": "integer" },
+        "opticalRxDbm": { "type": "number" },
+        "temperatureC": { "type": "number" },
+        "subscriberId": { "type": "string" },
+        "subscriberName": { "type": "string" },
+        "sector": { "type": "string" },
+        "ponPort": { "type": "string" },
+        "lanStatus": { "type": "string" },
+        "lastCheckedText": { "type": "string" },
+        "alertMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "name", "vendor", "category", "ipAddress", "macAddress", "online", "signalDbm", "ccqPercent", "lanSpeedMbps", "opticalRxDbm", "temperatureC", "createdAt", "updatedAt"]
+    },
+    "FinancialTransaction": {
+      "title": "FinancialTransaction",
+      "description": "Ledger entry for activations, extensions, debts, expenses, sales, and settlements.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "type": { "type": "string", "enum": ["ACTIVATION", "RENEWAL", "EXTENSION", "DEBT_ADD", "DEBT_PAY", "CREDIT_ADD", "EXPENSE", "RECURRING_EXPENSE", "EMPLOYEE_TX", "SALE", "PURCHASE", "CARD_ORDER", "SETTLEMENT"] },
+        "paymentMode": { "type": "string", "enum": ["CASH", "CREDIT", "PARTIAL", "BALANCE", "CARD"] },
+        "title": { "type": "string" },
+        "amount": { "type": "number" },
+        "costAmount": { "type": "number" },
+        "profitAmount": { "type": "number" },
+        "actorName": { "type": "string" },
+        "settled": { "type": "boolean" },
+        "cancelled": { "type": "boolean" },
+        "occurredAtMillis": { "type": "integer" },
+        "subscriberId": { "type": "string" },
+        "subscriberName": { "type": "string" },
+        "managerId": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "settlementId": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "type", "paymentMode", "title", "amount", "costAmount", "profitAmount", "actorName", "settled", "cancelled", "occurredAtMillis", "createdAt", "updatedAt"]
+    },
+    "RecurringExpense": {
+      "title": "RecurringExpense",
+      "description": "Fixed periodic expense schedule.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string", "enum": ["RENT", "GENERATOR", "SALARIES", "OTHER"] },
+        "amount": { "type": "number" },
+        "frequency": { "type": "string", "enum": ["MONTHLY", "BIMONTHLY", "QUARTERLY", "SEMIANNUAL", "ANNUAL"] },
+        "autoAdd": { "type": "boolean" },
+        "paused": { "type": "boolean" },
+        "nextDueMillis": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "title", "category", "amount", "frequency", "autoAdd", "paused", "nextDueMillis", "createdAt", "updatedAt"]
+    },
+    "SettlementRecord": {
+      "title": "SettlementRecord",
+      "description": "Cashbox closing settlement voucher.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "openingBalance": { "type": "number" },
+        "carriedBalance": { "type": "number" },
+        "expectedAmount": { "type": "number" },
+        "actualReceived": { "type": "number" },
+        "differenceAmount": { "type": "number" },
+        "actorName": { "type": "string" },
+        "cancelled": { "type": "boolean" },
+        "settledAtMillis": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "openingBalance", "carriedBalance", "expectedAmount", "actualReceived", "differenceAmount", "actorName", "cancelled", "settledAtMillis", "createdAt", "updatedAt"]
+    },
+    "DeletedSubscriberDebt": {
+      "title": "DeletedSubscriberDebt",
+      "description": "Outstanding debt retained after subscriber deletion.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "subscriberName": { "type": "string" },
+        "username": { "type": "string" },
+        "phone": { "type": "string" },
+        "remainingDebt": { "type": "number" },
+        "deletedAtMillis": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "subscriberName", "username", "phone", "remainingDebt", "deletedAtMillis", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Stock material or hardware item for sales and inventory.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "name": { "type": "string" },
+        "sku": { "type": "string" },
+        "unit": { "type": "string" },
+        "sellingPrice": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "averageCost": { "type": "number" },
+        "quantity": { "type": "integer" },
+        "damagedQuantity": { "type": "integer" },
+        "faultyQuantity": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "name", "sku", "unit", "sellingPrice", "unitCost", "averageCost", "quantity", "damagedQuantity", "faultyQuantity", "createdAt", "updatedAt"]
+    },
+    "SaleRecord": {
+      "title": "SaleRecord",
+      "description": "Material or equipment sale invoice record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "customerType": { "type": "string", "enum": ["WALK_IN", "SUBSCRIBER"] },
+        "customerName": { "type": "string" },
+        "paymentType": { "type": "string", "enum": ["CASH", "DEBT", "PARTIAL"] },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "profitAmount": { "type": "number" },
+        "itemsSummary": { "type": "string" },
+        "cancelled": { "type": "boolean" },
+        "soldAtMillis": { "type": "integer" },
+        "subscriberId": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "customerType", "customerName", "paymentType", "totalAmount", "paidAmount", "totalCost", "profitAmount", "itemsSummary", "cancelled", "soldAtMillis", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Audit log of inventory purchases, sales, stocktakes, and faulty item resolutions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "itemName": { "type": "string" },
+        "movementType": { "type": "string", "enum": ["PURCHASE", "SALE", "SHORTAGE", "SURPLUS", "DAMAGED", "FAULTY", "REPAIRED", "WRITEOFF", "SUPPLIER_RETURN", "CANCEL_SALE"] },
+        "quantityDelta": { "type": "integer" },
+        "unitCost": { "type": "number" },
+        "refundAmount": { "type": "number" },
+        "occurredAtMillis": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "itemId", "itemName", "movementType", "quantityDelta", "unitCost", "refundAmount", "occurredAtMillis", "createdAt", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Company manager, sub-manager, or employee with limits and permissions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "SUB_MANAGER", "EMPLOYEE"] },
+        "phone": { "type": "string" },
+        "active": { "type": "boolean" },
+        "balance": { "type": "number" },
+        "debt": { "type": "number" },
+        "points": { "type": "integer" },
+        "cashLimit": { "type": "number" },
+        "debtLimit": { "type": "number" },
+        "restrictionsEnabled": { "type": "boolean" },
+        "canManageSubscribers": { "type": "boolean" },
+        "canRenew": { "type": "boolean" },
+        "canCollectDebt": { "type": "boolean" },
+        "canDeleteSubscriber": { "type": "boolean" },
+        "canViewReports": { "type": "boolean" },
+        "canSettleCashbox": { "type": "boolean" },
+        "salaryAmount": { "type": "number" },
+        "supervisorName": { "type": "string" },
+        "telegramHandle": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "name", "role", "phone", "active", "balance", "debt", "points", "cashLimit", "debtLimit", "restrictionsEnabled", "canManageSubscribers", "canRenew", "canCollectDebt", "canDeleteSubscriber", "canViewReports", "canSettleCashbox", "salaryAmount", "createdAt", "updatedAt"]
+    },
+    "FieldTask": {
+      "title": "FieldTask",
+      "description": "Field installation, maintenance request, or support ticket.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "title": { "type": "string" },
+        "taskType": { "type": "string", "enum": ["INSTALLATION", "MAINTENANCE", "TICKET", "COLLECTION"] },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"] },
+        "status": { "type": "string", "enum": ["NEW", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
+        "description": { "type": "string" },
+        "subscriberId": { "type": "string" },
+        "subscriberName": { "type": "string" },
+        "assigneeId": { "type": "string" },
+        "assigneeName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "title", "taskType", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Operator alert and notification item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "category": { "type": "string", "enum": ["EXPIRED_TODAY", "EXPIRING_SOON", "MANAGER_DEBT", "DEVICE_ALERT", "SYSTEM"] },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "category", "title", "body", "read", "createdAt", "updatedAt"]
+    },
+    "MessageLog": {
+      "title": "MessageLog",
+      "description": "Outgoing WhatsApp/Telegram/SMS notification log.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "channel": { "type": "string", "enum": ["WHATSAPP", "TELEGRAM", "SMS"] },
+        "recipientName": { "type": "string" },
+        "recipientPhone": { "type": "string" },
+        "templateName": { "type": "string" },
+        "previewText": { "type": "string" },
+        "status": { "type": "string", "enum": ["SENT", "FAILED", "QUEUED"] },
+        "sentAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "channel", "recipientName", "recipientPhone", "templateName", "previewText", "status", "sentAtMillis", "createdAt", "updatedAt"]
+    },
+    "PortalSettings": {
+      "title": "PortalSettings",
+      "description": "Subscriber portal visibility, QR expiry, and automated messaging schedule.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyId": { "type": "string" },
+        "showSubscriptionStatus": { "type": "boolean" },
+        "showConnectionInfo": { "type": "boolean" },
+        "showUsageStats": { "type": "boolean" },
+        "showFinancialLedger": { "type": "boolean" },
+        "showDeviceWifiInfo": { "type": "boolean" },
+        "allowQrLogin": { "type": "boolean" },
+        "qrExpiryHours": { "type": "integer" },
+        "autoScheduleEnabled": { "type": "boolean" },
+        "reminderDaysBefore": { "type": "integer" },
+        "reminderHour": { "type": "integer" },
+        "dndEnabled": { "type": "boolean" },
+        "welcomeTemplate": { "type": "string" },
+        "renewalTemplate": { "type": "string" },
+        "expiryTemplate": { "type": "string" },
+        "debtTemplate": { "type": "string" },
+        "lastSubscriberLoginText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyId", "showSubscriptionStatus", "showConnectionInfo", "showUsageStats", "showFinancialLedger", "showDeviceWifiInfo", "allowQrLogin", "qrExpiryHours", "autoScheduleEnabled", "reminderDaysBefore", "reminderHour", "dndEnabled", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User account profile, plan status, and AI quota."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/RegisteredDevice" },
+      "description": "Registered login devices for the account."
+    },
+    "/users/{userId}/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "ISP companies owned/managed by the user."
+    },
+    "/users/{userId}/packages/{packageId}": {
+      "schema": { "$ref": "#/entities/ServicePackage" },
+      "description": "ISP internet packages per company."
+    },
+    "/users/{userId}/subscribers/{subscriberId}": {
+      "schema": { "$ref": "#/entities/Subscriber" },
+      "description": "ISP subscribers and connection/financial details."
+    },
+    "/users/{userId}/cards/{cardId}": {
+      "schema": { "$ref": "#/entities/ScratchCard" },
+      "description": "Prepaid recharge cards."
+    },
+    "/users/{userId}/networkDevices/{netDeviceId}": {
+      "schema": { "$ref": "#/entities/NetworkDevice" },
+      "description": "Wireless and fiber network devices."
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/FinancialTransaction" },
+      "description": "Financial ledger transactions."
+    },
+    "/users/{userId}/recurringExpenses/{recId}": {
+      "schema": { "$ref": "#/entities/RecurringExpense" },
+      "description": "Fixed recurring expenses."
+    },
+    "/users/{userId}/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/SettlementRecord" },
+      "description": "Cashbox settlement records."
+    },
+    "/users/{userId}/deletedDebts/{debtId}": {
+      "schema": { "$ref": "#/entities/DeletedSubscriberDebt" },
+      "description": "Debts retained from deleted subscribers."
+    },
+    "/users/{userId}/inventoryItems/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Materials and hardware stock items."
+    },
+    "/users/{userId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/SaleRecord" },
+      "description": "POS material sales invoices."
+    },
+    "/users/{userId}/stockMovements/{moveId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Stock audit and faulty resolution movements."
+    },
+    "/users/{userId}/teamMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Managers, sub-managers, and employees."
+    },
+    "/users/{userId}/fieldTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/FieldTask" },
+      "description": "Field tasks and maintenance tickets."
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "System and business notifications."
+    },
+    "/users/{userId}/messageLogs/{msgId}": {
+      "schema": { "$ref": "#/entities/MessageLog" },
+      "description": "WhatsApp/Telegram message history."
+    },
+    "/users/{userId}/portalSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PortalSettings" },
+      "description": "Per-company subscriber portal settings and templates."
+    }
+  }
+}

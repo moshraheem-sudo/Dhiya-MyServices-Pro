@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">MyServices Pro</string>
+    <string name="app_tagline">منظومة إدارة شركات ومزودي خدمات الإنترنت المتكاملة</string>
+    <string name="sign_in_with_google">تسجيل الدخول بحساب Google</string>
+    <string name="error_generic">حدث خطأ غير متوقع، يرجى المحاولة لاحقاً.</string>
+</resources>

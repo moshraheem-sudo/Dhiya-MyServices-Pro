@@ -1,0 +1,71 @@
+# MyServices Pro — Master Feature & UI Tree (Updated with NOC)
+
+## 1. Master Feature Tree
+1. **Authentication & Multi-Company Workspaces**
+   - Google Sign-In (`CredentialManager`), Guest/Developer Emulator Mode with 7 client-side role presets (`OWNER`, `SUB_MANAGER`, `NETWORK_ENGINEER`, `ACCOUNTANT`, `FIELD_TECHNICIAN`, `SALES_SUPPORT`, `EMPLOYEE`) and explicit local-UX / read-only-device disclosures, Biometric/Device Lock, Multi-company switching & combined view.
+2. **Executive Dashboard**
+   - Subscriber status KPIs, Financial KPIs, Revenue windows (Today/Yesterday/Week/Month), Package distribution & realized profit, Recent activity ledger.
+3. **Subscribers CRM & Unified Subscriber Workspace (`SubscriberWorkspaceScreen`)**
+   - Full CRUD, 15 filters, 9 sort modes, Cash/Credit/Partial/Balance/Card renewals, Queue-after-expiry vs immediate renewal, Fixed-price override priority, Debt & credit ledger, Free trial users, Activation requests, GPS & WhatsApp/Telegram alerts.
+   - **Unified Subscriber Workspace (`subscriber_workspace/{subscriberId}`)**: Single coherent screen linking Account & Subscription, Billing & Payment History, PPPoE Session, CPE & Devices, Tower/Sector & OLT/PON/Box/ONT associations (`SubscriberAssociationEngine`: `VERIFIED`, `PARTIAL`, `AMBIGUOUS`, `STALE`, `MISSING`), Traffic History, Optical Measurements, Network Health, Active/Historical Incidents, and Maintenance Visits with direct cross-screen navigation.
+4. **Network & Devices (`DevicesScreen`)**
+   - 13 Vendor profiles (`MIKROTIK`, `UBIQUITI`, `HUAWEI`, `ZTE`, `BDCOM`, `CDATA`, etc.), Wireless (`Signal/CCQ/LAN`) & Fiber (`Optical RX/Temp/PON`), Live LAN/TCP probe (`80/443/8291/22`), Threshold settings, Default CPE credentials, Direct jump to NOC.
+5. **Network Operations Center (`NocScreen`), Operations Intelligence (`NocIntelligenceScreen`), Fiber (`FiberManagementScreen`) & Tower Builder (`TowerBuilderScreen`)**
+   - **NocScreen (`noc`)**: Hierarchy (Regions, POPs, Towers, Directional Links, Sectors, Nodes), Interactive Multi-Mode Topology (Dependency Canvas + `Company -> Region -> POP -> Tower -> Sector -> Device -> Subscriber` Explorer + `OLT -> PON -> Splitter -> Distribution Box -> ONT -> Subscriber` Fiber ODN Explorer + Outage Impact Inspector), RCA Outages, PPPoE/RADIUS accounting & time-series lab, WireGuard & RO MikroTik/SNMP adapters, Unified Incident (`nocCreateSubscriberIncident`) -> `FieldTask` -> Completion cascade (`IncidentLinkRecord`, `NocOutage`, `AlertRecord`).
+   - **NocIntelligenceScreen (`noc_intelligence`)**: 5-tab workspace covering Health & Capacity Intelligence (explainable factor scoring with `INSUFFICIENT_DATA` honesty), Alert Lifecycle & Maintenance Windows (dedup, ack, escalate, recovery, timeline), Monitoring Profiles, Single-Flight Cancellation, Restart Recovery & Independent Local `WorkManager` Schedule (`RE-09` original cadence preserved `null`), 8-Dimension Historical Analytics Dashboard, and Secret-Free Company-Scoped Backup/Restore (SHA-256 validated + atomic Room rollback).
+   - **FiberManagementScreen (`fiber_management`)**: Multi-vendor OLT inventory & RO SNMP probe (`Huawei`, `ZTE`, `BDCOM`, `C-Data`, `HSGQ`, `V-SOL`, `NSC RTV = UNSUPPORTED`), PON Port Matrix, ONT discovery & historical optical RX/TX trend chart, ODN splitters/distribution boxes/ports, and Fiber Outage RCA.
+   - **TowerBuilderScreen (`tower_builder`)**: Tower elevation levels (`TowerLevel`), device placement (`Master`/`Slave` PtP/PtMP & Fiber Trunk), interactive `TowerAzimuthRadarCanvas` sector/backhaul compass, and peer backhaul links.
+6. **Finance, Expenses & Cashbox Settlement**
+7. **Sales & Inventory (POS)**
+8. **Team, Sub-Managers, Field Tasks & Preventive Maintenance (`TeamAndFieldScreen`)**
+9. **Packages, Pricing Calculator & Scratch Cards**
+10. **Subscriber Portal, QR Login & Messaging Templates**
+11. **Reports, NOC Historical Analytics & PDF/POS/CSV Export (`ReportsAndPrintScreen`)**
+12. **Smart AI Assistant (Gemini via Firebase AI Logic)**
+13. **Settings, Appearance, Arabic Typography & Backup**
+
+---
+
+## 2. UI Navigation Tree
+```
+MyServicesProApp
+├── AuthScreen (Google Sign-In | Guest Owner | Sub-Manager | Employee)
+└── AuthenticatedErpShell (Bottom Nav on Compact / NavigationRail on >=600dp)
+    ├── [Tab 1] DashboardScreen (`dashboard`)
+    ├── [Tab 2] SubscribersScreen (`subscribers`)
+    │   ├── SubscriberDetailSheet (Tower/FTTH Assoc + STALE/AMBIGUOUS/MISSING badges)
+    │   └── SubscriberWorkspaceScreen (`subscriber_workspace/{subscriberId}`) -> Direct links to NOC / Fiber / Tower / Intelligence / Team / Devices / Reports
+    ├── [FAB]   QuickActionsModalSheet (New Activation, Quick Renew, Expense, Debt, POS)
+    ├── [Tab 3] DevicesScreen (`devices`) -> NocScreen (`noc`) | NocIntelligenceScreen (`noc_intelligence`) | FiberManagementScreen (`fiber_management`)
+    └── [Tab 4] MoreHubScreen (`more`)
+        ├── NocScreen (`noc`)
+        │   ├── Tab 0: Towers, Hierarchy & Shortcuts -> NocIntelligenceScreen | FiberManagementScreen | TowerBuilderScreen
+        │   ├── Tab 1: Multi-Mode Topology (Canvas / Tower Explorer / Fiber ODN Explorer) & RCA Outages -> DispatchTicketDialog
+        │   ├── Tab 2: PPPoE / RADIUS Sessions & Counter Lab
+        │   └── Tab 3: WireGuard Tunnels, Read-Only MikroTik & Capability Matrix
+        ├── NocIntelligenceScreen (`noc_intelligence`)
+        │   ├── Tab 0: Health & Capacity Intelligence
+        │   ├── Tab 1: Alerts, Escalation, Timeline & Maintenance Windows
+        │   ├── Tab 2: Monitoring Profiles & Bounded Sweep Runs (RE-09 notice)
+        │   ├── Tab 3: Historical Analytics (8 Evidence-Based Dimensions)
+        │   └── Tab 4: Company-Scoped JSON Backup & Safe Restore (SHA-256, Secret-Free)
+        ├── FiberManagementScreen (`fiber_management`)
+        │   ├── Tab 0: OLT Inventory & RO SNMP Capability Matrix
+        │   ├── Tab 1: PON Port Matrix
+        │   ├── Tab 2: ONT Discovery & Optical RX/TX History Chart
+        │   └── Tab 3: ODN Splitters, Boxes/Ports & Fiber Outage RCA
+        ├── TowerBuilderScreen (`tower_builder`) -> Elevation Levels & Azimuth Radar Canvas
+        ├── ReportsAndPrintScreen (`reports`) -> Tab 6: NOC Historical Analytics & Availability
+        ├── FinanceScreen (`finance`)
+        ├── ReceiptArchiveScreen (`receipt_archive`)
+        ├── SalesAndInventoryScreen (`sales_inventory`)
+        ├── ActivationRequestsScreen (`activation_requests`)
+        ├── FreeUsersScreen (`free_users`)
+        ├── TeamAndFieldScreen (`team_field`) -> Maintenance Tasks, NOC Incident Links & Tab 3 Preventive Maintenance / Inspections
+        ├── PackagesAndCardsScreen (`packages_cards`)
+        ├── PortalAndMessagingScreen (`portal_messaging`)
+        ├── NotificationsScreen (`notifications`)
+        ├── AiAssistantScreen (`ai_assistant`)
+        ├── AccountAndCompaniesScreen (`companies_account`)
+        └── SettingsScreen (`settings`)
+```

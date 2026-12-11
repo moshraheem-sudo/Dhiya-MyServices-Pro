@@ -1,0 +1,634 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Phase 7A: company must exist under the signed-in user's companies subcollection.
+    function belongsToUserCompany(userId, companyId) {
+      return isOwner(userId) && companyId is string && companyId.size() >= 1 && companyId.size() <= 128 &&
+             exists(/databases/$(database)/documents/users/$(userId)/companies/$(companyId));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasValidTimestampsOnCreate() {
+      return incoming().createdAt is timestamp &&
+             incoming().createdAt <= request.time &&
+             incoming().updatedAt is timestamp &&
+             incoming().updatedAt <= request.time;
+    }
+
+    function hasValidTimestampsOnUpdate() {
+      return incoming().createdAt == existing().createdAt &&
+             incoming().updatedAt is timestamp &&
+             incoming().updatedAt <= request.time;
+    }
+
+    function optStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optNum(data, key) {
+      return !(key in data) || data[key] is number;
+    }
+
+    function optBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    // --- Validation Helpers ---
+
+    function isValidUserAccount(data, userId) {
+      return data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.email is string && data.email.size() >= 1 && data.email.size() <= 150 &&
+             data.planType in ['TRIAL', 'PRO', 'ENTERPRISE'] &&
+             data.trialDaysLeft is int && data.trialDaysLeft >= 0 &&
+             data.subscriptionStatus in ['ACTIVE', 'EXPIRING', 'EXPIRED'] &&
+             data.extraSeats is int && data.extraSeats >= 0 &&
+             data.aiDailyCount is int && data.aiDailyCount >= 0 &&
+             data.aiLastResetDay is string && data.aiLastResetDay.size() <= 20 &&
+             data.aiConsentAccepted is bool &&
+             optStr(data, 'activationCode', 64) &&
+             optBool(data, 'biometricEnabled');
+    }
+
+    function isValidDevice(data, userId) {
+      return data.userId == userId &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+             data.model is string && data.model.size() >= 1 && data.model.size() <= 100 &&
+             data.currentDevice is bool &&
+             data.lastActiveText is string && data.lastActiveText.size() <= 60;
+    }
+
+    function isValidCompany(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.providerType in ['LOCAL', 'SAS4', 'EARTHLINK', 'NATIONAL_FTTH', 'FIBERX', 'MIKROTIK'] &&
+             data.subscriptionStatus in ['ACTIVE', 'EXPIRING', 'EXPIRED'] &&
+             data.agentCode is string && data.agentCode.size() >= 1 && data.agentCode.size() <= 32 &&
+             data.portalEnabled is bool &&
+             data.whatsappConnected is bool &&
+             data.cashboxOpeningBalance is number &&
+             optStr(data, 'networkName', 100) &&
+             optStr(data, 'portalBio', 500) &&
+             optStr(data, 'supportPhone', 40) &&
+             optStr(data, 'whatsappNumber', 40) &&
+             optStr(data, 'facebookUrl', 200) &&
+             optStr(data, 'instagramHandle', 100) &&
+             optStr(data, 'telegramHandle', 100) &&
+             optStr(data, 'providerEndpoint', 200) &&
+             optStr(data, 'providerUsername', 100);
+    }
+
+    function isValidPackage(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.providerType is string && data.providerType.size() <= 40 &&
+             data.speedMbps is int && data.speedMbps >= 0 &&
+             data.durationDays is int && data.durationDays >= 1 &&
+             data.purchaseCost is number && data.purchaseCost >= 0 &&
+             data.sellingPrice is number && data.sellingPrice >= 0 &&
+             data.subManagerPrice is number && data.subManagerPrice >= 0 &&
+             data.portalVisible is bool &&
+             data.sortOrder is int &&
+             optStr(data, 'portalDescription', 300);
+    }
+
+    function isValidSubscriber(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 80 &&
+             data.phone is string && data.phone.size() <= 40 &&
+             data.packageId is string && data.packageId.size() <= 128 &&
+             data.packageName is string && data.packageName.size() <= 100 &&
+             data.status in ['ACTIVE', 'EXPIRED', 'EXPIRING', 'DISABLED', 'SUSPENDED', 'INACTIVE'] &&
+             data.online is bool &&
+             data.withoutInternet is bool &&
+             data.neglected is bool &&
+             data.telegramLinked is bool &&
+             data.debtAmount is number && data.debtAmount >= 0 &&
+             data.creditBalance is number && data.creditBalance >= 0 &&
+             data.fixedPrice is number && data.fixedPrice >= 0 &&
+             data.discountAmount is number && data.discountAmount >= 0 &&
+             data.packagePrice is number && data.packagePrice >= 0 &&
+             data.remainingDays is int &&
+             data.expiryDateMillis is int &&
+             data.downloadGb is number && data.downloadGb >= 0 &&
+             data.uploadGb is number && data.uploadGb >= 0 &&
+             optStr(data, 'nickname', 80) &&
+             !('password' in data) &&
+             optStr(data, 'managerId', 128) &&
+             optStr(data, 'managerName', 100) &&
+             optStr(data, 'area', 100) &&
+             optStr(data, 'ipAddress', 64) &&
+             optStr(data, 'macAddress', 64) &&
+             optStr(data, 'sessionDurationText', 60) &&
+             optStr(data, 'lastSeenText', 60) &&
+             optStr(data, 'deviceModel', 100) &&
+             optStr(data, 'sector', 80) &&
+             optStr(data, 'ponPort', 80) &&
+             optNum(data, 'latitude') &&
+             optNum(data, 'longitude') &&
+             optStr(data, 'notes', 500);
+    }
+
+    function isValidCard(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.series is string && data.series.size() >= 1 && data.series.size() <= 60 &&
+             data.serialNumber is string && data.serialNumber.size() >= 1 && data.serialNumber.size() <= 80 &&
+             data.pinCode is string && data.pinCode.size() >= 1 && data.pinCode.size() <= 80 &&
+             data.packageId is string && data.packageId.size() <= 128 &&
+             data.packageName is string && data.packageName.size() <= 100 &&
+             data.cost is number && data.cost >= 0 &&
+             data.status in ['UNUSED', 'USED', 'EXPIRED', 'PENDING'] &&
+             optStr(data, 'assignedManagerId', 128) &&
+             optStr(data, 'assignedManagerName', 100) &&
+             optStr(data, 'usedBySubscriberId', 128) &&
+             optStr(data, 'usedBySubscriberName', 120);
+    }
+
+    function isValidNetworkDevice(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.vendor in ['MIKROTIK', 'UBIQUITI', 'TPLINK', 'TENDA', 'MIMOSA', 'CISCO', 'HUAWEI', 'ZTE', 'BDCOM', 'CDATA', 'HSGQ', 'NSC_RTV', 'OTHER'] &&
+             data.category in ['WIRELESS', 'FIBER_ONU', 'FIBER_OLT'] &&
+             data.ipAddress is string && data.ipAddress.size() <= 64 &&
+             data.macAddress is string && data.macAddress.size() <= 64 &&
+             data.online is bool &&
+             data.signalDbm is int &&
+             data.ccqPercent is int &&
+             data.lanSpeedMbps is int &&
+             data.opticalRxDbm is number &&
+             data.temperatureC is number &&
+             optStr(data, 'subscriberId', 128) &&
+             optStr(data, 'subscriberName', 120) &&
+             optStr(data, 'sector', 80) &&
+             optStr(data, 'ponPort', 80) &&
+             optStr(data, 'lanStatus', 40) &&
+             optStr(data, 'lastCheckedText', 60) &&
+             optStr(data, 'alertMessage', 200);
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.type in ['ACTIVATION', 'RENEWAL', 'EXTENSION', 'DEBT_ADD', 'DEBT_PAY', 'CREDIT_ADD', 'EXPENSE', 'RECURRING_EXPENSE', 'EMPLOYEE_TX', 'SALE', 'PURCHASE', 'CARD_ORDER', 'SETTLEMENT'] &&
+             data.paymentMode in ['CASH', 'CREDIT', 'PARTIAL', 'BALANCE', 'CARD'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.amount is number && data.amount >= 0 &&
+             data.costAmount is number && data.costAmount >= 0 &&
+             data.profitAmount is number &&
+             data.actorName is string && data.actorName.size() <= 100 &&
+             data.settled is bool &&
+             data.cancelled is bool &&
+             data.occurredAtMillis is int &&
+             optStr(data, 'subscriberId', 128) &&
+             optStr(data, 'subscriberName', 120) &&
+             optStr(data, 'managerId', 128) &&
+             optStr(data, 'employeeId', 128) &&
+             optStr(data, 'settlementId', 128) &&
+             optStr(data, 'notes', 400);
+    }
+
+    function isValidRecurringExpense(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.category in ['RENT', 'GENERATOR', 'SALARIES', 'OTHER'] &&
+             data.amount is number && data.amount >= 0 &&
+             data.frequency in ['MONTHLY', 'BIMONTHLY', 'QUARTERLY', 'SEMIANNUAL', 'ANNUAL'] &&
+             data.autoAdd is bool &&
+             data.paused is bool &&
+             data.nextDueMillis is int &&
+             optStr(data, 'notes', 300);
+    }
+
+    function isValidSettlement(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.openingBalance is number &&
+             data.carriedBalance is number &&
+             data.expectedAmount is number &&
+             data.actualReceived is number &&
+             data.differenceAmount is number &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100 &&
+             data.cancelled is bool &&
+             data.settledAtMillis is int &&
+             optStr(data, 'notes', 400);
+    }
+
+    function isValidDeletedDebt(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.subscriberName is string && data.subscriberName.size() >= 1 && data.subscriberName.size() <= 120 &&
+             data.username is string && data.username.size() <= 80 &&
+             data.phone is string && data.phone.size() <= 40 &&
+             data.remainingDebt is number && data.remainingDebt >= 0 &&
+             data.deletedAtMillis is int &&
+             optStr(data, 'notes', 300);
+    }
+
+    function isValidInventoryItem(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.sku is string && data.sku.size() <= 60 &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40 &&
+             data.sellingPrice is number && data.sellingPrice >= 0 &&
+             data.unitCost is number && data.unitCost >= 0 &&
+             data.averageCost is number && data.averageCost >= 0 &&
+             data.quantity is int && data.quantity >= 0 &&
+             data.damagedQuantity is int && data.damagedQuantity >= 0 &&
+             data.faultyQuantity is int && data.faultyQuantity >= 0;
+    }
+
+    function isValidSaleRecord(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.customerType in ['WALK_IN', 'SUBSCRIBER'] &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+             data.paymentType in ['CASH', 'DEBT', 'PARTIAL'] &&
+             data.totalAmount is number && data.totalAmount >= 0 &&
+             data.paidAmount is number && data.paidAmount >= 0 &&
+             data.totalCost is number && data.totalCost >= 0 &&
+             data.profitAmount is number &&
+             data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 500 &&
+             data.cancelled is bool &&
+             data.soldAtMillis is int &&
+             optStr(data, 'subscriberId', 128) &&
+             optStr(data, 'notes', 300);
+    }
+
+    function isValidStockMovement(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128 &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120 &&
+             data.movementType in ['PURCHASE', 'SALE', 'SHORTAGE', 'SURPLUS', 'DAMAGED', 'FAULTY', 'REPAIRED', 'WRITEOFF', 'SUPPLIER_RETURN', 'CANCEL_SALE'] &&
+             data.quantityDelta is int &&
+             data.unitCost is number && data.unitCost >= 0 &&
+             data.refundAmount is number && data.refundAmount >= 0 &&
+             data.occurredAtMillis is int &&
+             optStr(data, 'notes', 300);
+    }
+
+    function isValidTeamMember(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.role in ['OWNER', 'SUB_MANAGER', 'EMPLOYEE'] &&
+             data.phone is string && data.phone.size() <= 40 &&
+             data.active is bool &&
+             data.balance is number &&
+             data.debt is number && data.debt >= 0 &&
+             data.points is int && data.points >= 0 &&
+             data.cashLimit is number && data.cashLimit >= 0 &&
+             data.debtLimit is number && data.debtLimit >= 0 &&
+             data.restrictionsEnabled is bool &&
+             data.canManageSubscribers is bool &&
+             data.canRenew is bool &&
+             data.canCollectDebt is bool &&
+             data.canDeleteSubscriber is bool &&
+             data.canViewReports is bool &&
+             data.canSettleCashbox is bool &&
+             data.salaryAmount is number && data.salaryAmount >= 0 &&
+             optStr(data, 'supervisorName', 100) &&
+             optStr(data, 'telegramHandle', 80);
+    }
+
+    function isValidFieldTask(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.taskType in ['INSTALLATION', 'MAINTENANCE', 'TICKET', 'COLLECTION'] &&
+             data.priority in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
+             data.status in ['NEW', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] &&
+             optStr(data, 'description', 500) &&
+             optStr(data, 'subscriberId', 128) &&
+             optStr(data, 'subscriberName', 120) &&
+             optStr(data, 'assigneeId', 128) &&
+             optStr(data, 'assigneeName', 100);
+    }
+
+    function isValidNotification(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.category in ['EXPIRED_TODAY', 'EXPIRING_SOON', 'MANAGER_DEBT', 'DEVICE_ALERT', 'SYSTEM'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 500 &&
+             data.read is bool;
+    }
+
+    function isValidMessageLog(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.channel in ['WHATSAPP', 'TELEGRAM', 'SMS'] &&
+             data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 120 &&
+             data.recipientPhone is string && data.recipientPhone.size() <= 40 &&
+             data.templateName is string && data.templateName.size() >= 1 && data.templateName.size() <= 80 &&
+             data.previewText is string && data.previewText.size() >= 1 && data.previewText.size() <= 600 &&
+             data.status in ['SENT', 'FAILED', 'QUEUED'] &&
+             data.sentAtMillis is int;
+    }
+
+    function isValidPortalSettings(data, userId) {
+      return data.userId == userId &&
+             data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 128 &&
+             data.showSubscriptionStatus is bool &&
+             data.showConnectionInfo is bool &&
+             data.showUsageStats is bool &&
+             data.showFinancialLedger is bool &&
+             data.showDeviceWifiInfo is bool &&
+             data.allowQrLogin is bool &&
+             data.qrExpiryHours is int && data.qrExpiryHours >= 1 &&
+             data.autoScheduleEnabled is bool &&
+             data.reminderDaysBefore is int && data.reminderDaysBefore >= 1 &&
+             data.reminderHour is int && data.reminderHour >= 0 &&
+             data.dndEnabled is bool &&
+             optStr(data, 'welcomeTemplate', 500) &&
+             optStr(data, 'renewalTemplate', 500) &&
+             optStr(data, 'expiryTemplate', 500) &&
+             optStr(data, 'debtTemplate', 500) &&
+             optStr(data, 'lastSubscriberLoginText', 200);
+    }
+
+    // --- User Root & Subcollections ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(userId) &&
+                       hasValidTimestampsOnCreate() &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'planType', 'trialDaysLeft', 'subscriptionStatus', 'extraSeats', 'aiDailyCount', 'aiLastResetDay', 'aiConsentAccepted', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'planType', 'trialDaysLeft', 'subscriptionStatus', 'extraSeats', 'aiDailyCount', 'aiLastResetDay', 'aiConsentAccepted', 'activationCode', 'biometricEnabled', 'createdAt', 'updatedAt']) &&
+                       isValidUserAccount(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(userId) &&
+                       hasValidTimestampsOnUpdate() &&
+                       incoming().userId == existing().userId &&
+                       isValidUserAccount(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'planType', 'trialDaysLeft', 'subscriptionStatus', 'extraSeats', 'aiDailyCount', 'aiLastResetDay', 'aiConsentAccepted', 'activationCode', 'biometricEnabled', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(deviceId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'deviceName', 'model', 'currentDevice', 'lastActiveText', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'deviceName', 'model', 'currentDevice', 'lastActiveText', 'createdAt', 'updatedAt']) &&
+                         isValidDevice(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(deviceId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidDevice(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'model', 'currentDevice', 'lastActiveText', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      match /companies/{companyId} {
+        allow get: if isOwner(userId) && isValidId(companyId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(companyId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'name', 'providerType', 'subscriptionStatus', 'agentCode', 'portalEnabled', 'whatsappConnected', 'cashboxOpeningBalance', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'providerType', 'subscriptionStatus', 'agentCode', 'portalEnabled', 'whatsappConnected', 'cashboxOpeningBalance', 'networkName', 'portalBio', 'supportPhone', 'whatsappNumber', 'facebookUrl', 'instagramHandle', 'telegramHandle', 'providerEndpoint', 'providerUsername', 'createdAt', 'updatedAt']) &&
+                         isValidCompany(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(companyId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidCompany(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'providerType', 'subscriptionStatus', 'agentCode', 'portalEnabled', 'whatsappConnected', 'cashboxOpeningBalance', 'networkName', 'portalBio', 'supportPhone', 'whatsappNumber', 'facebookUrl', 'instagramHandle', 'telegramHandle', 'providerEndpoint', 'providerUsername', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(companyId);
+      }
+
+      match /packages/{packageId} {
+        allow get: if isOwner(userId) && isValidId(packageId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(packageId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'name', 'providerType', 'speedMbps', 'durationDays', 'purchaseCost', 'sellingPrice', 'subManagerPrice', 'portalVisible', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'name', 'providerType', 'speedMbps', 'durationDays', 'purchaseCost', 'sellingPrice', 'subManagerPrice', 'portalVisible', 'sortOrder', 'portalDescription', 'createdAt', 'updatedAt']) &&
+                         isValidPackage(incoming(), userId);
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(packageId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidPackage(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'name', 'providerType', 'speedMbps', 'durationDays', 'purchaseCost', 'sellingPrice', 'subManagerPrice', 'portalVisible', 'sortOrder', 'portalDescription', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(packageId);
+      }
+
+      match /subscribers/{subscriberId} {
+        allow get: if isOwner(userId) && isValidId(subscriberId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(subscriberId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'fullName', 'username', 'phone', 'packageId', 'packageName', 'status', 'online', 'withoutInternet', 'neglected', 'telegramLinked', 'debtAmount', 'creditBalance', 'fixedPrice', 'discountAmount', 'packagePrice', 'remainingDays', 'expiryDateMillis', 'downloadGb', 'uploadGb', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'fullName', 'username', 'phone', 'packageId', 'packageName', 'status', 'online', 'withoutInternet', 'neglected', 'telegramLinked', 'debtAmount', 'creditBalance', 'fixedPrice', 'discountAmount', 'packagePrice', 'remainingDays', 'expiryDateMillis', 'downloadGb', 'uploadGb', 'nickname', 'managerId', 'managerName', 'area', 'ipAddress', 'macAddress', 'sessionDurationText', 'lastSeenText', 'deviceModel', 'sector', 'ponPort', 'latitude', 'longitude', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidSubscriber(incoming(), userId);
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(subscriberId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidSubscriber(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'fullName', 'username', 'phone', 'packageId', 'packageName', 'status', 'online', 'withoutInternet', 'neglected', 'telegramLinked', 'debtAmount', 'creditBalance', 'fixedPrice', 'discountAmount', 'packagePrice', 'remainingDays', 'expiryDateMillis', 'downloadGb', 'uploadGb', 'nickname', 'managerId', 'managerName', 'area', 'ipAddress', 'macAddress', 'sessionDurationText', 'lastSeenText', 'deviceModel', 'sector', 'ponPort', 'latitude', 'longitude', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(subscriberId);
+      }
+
+      match /cards/{cardId} {
+        allow get: if isOwner(userId) && isValidId(cardId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(cardId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'series', 'serialNumber', 'pinCode', 'packageId', 'packageName', 'cost', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'series', 'serialNumber', 'pinCode', 'packageId', 'packageName', 'cost', 'status', 'assignedManagerId', 'assignedManagerName', 'usedBySubscriberId', 'usedBySubscriberName', 'createdAt', 'updatedAt']) &&
+                         isValidCard(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(cardId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidCard(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'series', 'serialNumber', 'pinCode', 'packageId', 'packageName', 'cost', 'status', 'assignedManagerId', 'assignedManagerName', 'usedBySubscriberId', 'usedBySubscriberName', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(cardId);
+      }
+
+      match /networkDevices/{netDeviceId} {
+        allow get: if isOwner(userId) && isValidId(netDeviceId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(netDeviceId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'name', 'vendor', 'category', 'ipAddress', 'macAddress', 'online', 'signalDbm', 'ccqPercent', 'lanSpeedMbps', 'opticalRxDbm', 'temperatureC', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'name', 'vendor', 'category', 'ipAddress', 'macAddress', 'online', 'signalDbm', 'ccqPercent', 'lanSpeedMbps', 'opticalRxDbm', 'temperatureC', 'subscriberId', 'subscriberName', 'sector', 'ponPort', 'lanStatus', 'lastCheckedText', 'alertMessage', 'createdAt', 'updatedAt']) &&
+                         isValidNetworkDevice(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(netDeviceId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidNetworkDevice(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'name', 'vendor', 'category', 'ipAddress', 'macAddress', 'online', 'signalDbm', 'ccqPercent', 'lanSpeedMbps', 'opticalRxDbm', 'temperatureC', 'subscriberId', 'subscriberName', 'sector', 'ponPort', 'lanStatus', 'lastCheckedText', 'alertMessage', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(netDeviceId);
+      }
+
+      match /transactions/{txId} {
+        allow get: if isOwner(userId) && isValidId(txId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(txId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'type', 'paymentMode', 'title', 'amount', 'costAmount', 'profitAmount', 'actorName', 'settled', 'cancelled', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'type', 'paymentMode', 'title', 'amount', 'costAmount', 'profitAmount', 'actorName', 'settled', 'cancelled', 'occurredAtMillis', 'subscriberId', 'subscriberName', 'managerId', 'employeeId', 'settlementId', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidTransaction(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(txId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidTransaction(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'amount', 'costAmount', 'profitAmount', 'settled', 'cancelled', 'settlementId', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(txId);
+      }
+
+      match /recurringExpenses/{recId} {
+        allow get: if isOwner(userId) && isValidId(recId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(recId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'title', 'category', 'amount', 'frequency', 'autoAdd', 'paused', 'nextDueMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'title', 'category', 'amount', 'frequency', 'autoAdd', 'paused', 'nextDueMillis', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidRecurringExpense(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(recId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidRecurringExpense(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amount', 'frequency', 'autoAdd', 'paused', 'nextDueMillis', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(recId);
+      }
+
+      match /settlements/{settlementId} {
+        allow get: if isOwner(userId) && isValidId(settlementId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(settlementId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'openingBalance', 'carriedBalance', 'expectedAmount', 'actualReceived', 'differenceAmount', 'actorName', 'cancelled', 'settledAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'openingBalance', 'carriedBalance', 'expectedAmount', 'actualReceived', 'differenceAmount', 'actorName', 'cancelled', 'settledAtMillis', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidSettlement(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(settlementId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidSettlement(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['cancelled', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(settlementId);
+      }
+
+      match /deletedDebts/{debtId} {
+        allow get: if isOwner(userId) && isValidId(debtId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(debtId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'subscriberName', 'username', 'phone', 'remainingDebt', 'deletedAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'subscriberName', 'username', 'phone', 'remainingDebt', 'deletedAtMillis', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidDeletedDebt(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(debtId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidDeletedDebt(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['remainingDebt', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(debtId);
+      }
+
+      match /inventoryItems/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(itemId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'name', 'sku', 'unit', 'sellingPrice', 'unitCost', 'averageCost', 'quantity', 'damagedQuantity', 'faultyQuantity', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'name', 'sku', 'unit', 'sellingPrice', 'unitCost', 'averageCost', 'quantity', 'damagedQuantity', 'faultyQuantity', 'createdAt', 'updatedAt']) &&
+                         isValidInventoryItem(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(itemId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidInventoryItem(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'unit', 'sellingPrice', 'unitCost', 'averageCost', 'quantity', 'damagedQuantity', 'faultyQuantity', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /sales/{saleId} {
+        allow get: if isOwner(userId) && isValidId(saleId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(saleId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'customerType', 'customerName', 'paymentType', 'totalAmount', 'paidAmount', 'totalCost', 'profitAmount', 'itemsSummary', 'cancelled', 'soldAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'customerType', 'customerName', 'paymentType', 'totalAmount', 'paidAmount', 'totalCost', 'profitAmount', 'itemsSummary', 'cancelled', 'soldAtMillis', 'subscriberId', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidSaleRecord(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(saleId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidSaleRecord(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'cancelled', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(saleId);
+      }
+
+      match /stockMovements/{moveId} {
+        allow get: if isOwner(userId) && isValidId(moveId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(moveId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'itemId', 'itemName', 'movementType', 'quantityDelta', 'unitCost', 'refundAmount', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'itemId', 'itemName', 'movementType', 'quantityDelta', 'unitCost', 'refundAmount', 'occurredAtMillis', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidStockMovement(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(moveId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidStockMovement(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(moveId);
+      }
+
+      match /teamMembers/{memberId} {
+        allow get: if isOwner(userId) && isValidId(memberId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(memberId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'name', 'role', 'phone', 'active', 'balance', 'debt', 'points', 'cashLimit', 'debtLimit', 'restrictionsEnabled', 'canManageSubscribers', 'canRenew', 'canCollectDebt', 'canDeleteSubscriber', 'canViewReports', 'canSettleCashbox', 'salaryAmount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'name', 'role', 'phone', 'active', 'balance', 'debt', 'points', 'cashLimit', 'debtLimit', 'restrictionsEnabled', 'canManageSubscribers', 'canRenew', 'canCollectDebt', 'canDeleteSubscriber', 'canViewReports', 'canSettleCashbox', 'salaryAmount', 'supervisorName', 'telegramHandle', 'createdAt', 'updatedAt']) &&
+                         isValidTeamMember(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(memberId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidTeamMember(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'phone', 'active', 'balance', 'debt', 'points', 'cashLimit', 'debtLimit', 'restrictionsEnabled', 'canManageSubscribers', 'canRenew', 'canCollectDebt', 'canDeleteSubscriber', 'canViewReports', 'canSettleCashbox', 'salaryAmount', 'supervisorName', 'telegramHandle', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(memberId);
+      }
+
+      match /fieldTasks/{taskId} {
+        allow get: if isOwner(userId) && isValidId(taskId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(taskId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'title', 'taskType', 'priority', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'title', 'taskType', 'priority', 'status', 'description', 'subscriberId', 'subscriberName', 'assigneeId', 'assigneeName', 'createdAt', 'updatedAt']) &&
+                         isValidFieldTask(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(taskId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidFieldTask(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'taskType', 'priority', 'status', 'description', 'subscriberId', 'subscriberName', 'assigneeId', 'assigneeName', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(taskId);
+      }
+
+      match /notifications/{notifId} {
+        allow get: if isOwner(userId) && isValidId(notifId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(notifId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'category', 'title', 'body', 'read', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'category', 'title', 'body', 'read', 'createdAt', 'updatedAt']) &&
+                         isValidNotification(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(notifId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidNotification(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(notifId);
+      }
+
+      match /messageLogs/{msgId} {
+        allow get: if isOwner(userId) && isValidId(msgId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(msgId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'channel', 'recipientName', 'recipientPhone', 'templateName', 'previewText', 'status', 'sentAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'channel', 'recipientName', 'recipientPhone', 'templateName', 'previewText', 'status', 'sentAtMillis', 'createdAt', 'updatedAt']) &&
+                         isValidMessageLog(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(msgId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidMessageLog(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(msgId);
+      }
+
+      match /portalSettings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(settingId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(settingId) && hasValidTimestampsOnCreate() &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'showSubscriptionStatus', 'showConnectionInfo', 'showUsageStats', 'showFinancialLedger', 'showDeviceWifiInfo', 'allowQrLogin', 'qrExpiryHours', 'autoScheduleEnabled', 'reminderDaysBefore', 'reminderHour', 'dndEnabled', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'showSubscriptionStatus', 'showConnectionInfo', 'showUsageStats', 'showFinancialLedger', 'showDeviceWifiInfo', 'allowQrLogin', 'qrExpiryHours', 'autoScheduleEnabled', 'reminderDaysBefore', 'reminderHour', 'dndEnabled', 'welcomeTemplate', 'renewalTemplate', 'expiryTemplate', 'debtTemplate', 'lastSubscriberLoginText', 'createdAt', 'updatedAt']) &&
+                         isValidPortalSettings(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(settingId) && hasValidTimestampsOnUpdate() &&
+                         incoming().userId == existing().userId && isValidPortalSettings(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['showSubscriptionStatus', 'showConnectionInfo', 'showUsageStats', 'showFinancialLedger', 'showDeviceWifiInfo', 'allowQrLogin', 'qrExpiryHours', 'autoScheduleEnabled', 'reminderDaysBefore', 'reminderHour', 'dndEnabled', 'welcomeTemplate', 'renewalTemplate', 'expiryTemplate', 'debtTemplate', 'lastSubscriberLoginText', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(settingId);
+      }
+    }
+  }
+}
