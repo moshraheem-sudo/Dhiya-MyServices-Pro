@@ -36,6 +36,8 @@ class RelayBroker(val config: BrokerConfig) {
     val audit = AuditLog(config.auditFile, config.auditSink ?: { println(it) })
     val store = GatewayStore(config, audit)
     val registry = ChannelRegistry(config, audit)
+    /** Phase 7C.2-B: live outbound gateway links (foundation: identity/config/heartbeat only). */
+    val gatewayLinks = GatewayLinkRegistry(audit)
 
     private var server: HttpServer? = null
     private var executor = Executors.newFixedThreadPool(32)
@@ -102,6 +104,7 @@ class RelayBroker(val config: BrokerConfig) {
         try { wsListener?.close() } catch (_: Exception) { }
         wsListener = null
         reaper?.interrupt()
+        gatewayLinks.closeAll()
         registry.closeAll()
         try { server?.stop(0) } catch (_: Exception) { }
         server = null
@@ -156,7 +159,12 @@ class RelayBroker(val config: BrokerConfig) {
                 val body = readJson(ex) ?: return sendJson(ex, 400, errJson("bad json"))
                 val gid = JsonMini.str(body, "gatewayId") ?: return sendJson(ex, 400, errJson("gatewayId required"))
                 val existed = store.byId(gid) != null
-                if (store.revoke(gid)) registry.closeAllForGateway(gid)
+                val recBefore = store.byId(gid)
+                if (store.revoke(gid)) {
+                    registry.closeAllForGateway(gid)
+                    // Phase 7C.2-B: terminal revoke frame so the gateway fails closed.
+                    gatewayLinks.notifyRevoked(gid, recBefore?.companyId)
+                }
                 sendJson(ex, if (existed) 200 else 404, "{\"ok\":$existed}")
             }
             "/admin/status" -> {
@@ -182,6 +190,7 @@ class RelayBroker(val config: BrokerConfig) {
                 val gid = JsonMini.str(body, "gatewayId") ?: return sendJson(ex, 400, errJson("gatewayId required"))
                 val dev = parseDevice(body) ?: return sendJson(ex, 400, errJson("bad device"))
                 val ok = if (path.endsWith("/remove")) store.removeDevice(gid, dev) else store.addDevice(gid, dev)
+                if (ok) store.byId(gid)?.let { gatewayLinks.pushConfig(it) }
                 sendJson(ex, if (ok) 200 else 404, "{\"ok\":$ok}")
             }
             else -> sendJson(ex, 404, errJson("not found"))
@@ -348,7 +357,7 @@ class RelayBroker(val config: BrokerConfig) {
 
     private fun handleWsSocket(s: java.net.Socket) {
         try {
-            WsSession.serveSocket(s, config, store, registry, audit) { bearer ->
+            WsSession.serveSocket(s, config, store, registry, audit, gatewayLinks) { bearer ->
                 val gw = store.authenticate(bearer)
                 if (gw != null) store.touch(gw)
                 gw

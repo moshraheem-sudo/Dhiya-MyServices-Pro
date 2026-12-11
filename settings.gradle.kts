@@ -26,3 +26,4 @@ rootProject.name = "MyServices Pro"
 
 include(":app")
 include(":relay-server")
+include(":gateway")

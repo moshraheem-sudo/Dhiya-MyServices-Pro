@@ -268,3 +268,37 @@ New lab tests required before any non-lab claim:
 
 *Companion:* `RELAY_BROKER_SETUP.md` (7C.1 runbook + honest enforcement
 status), `PHASE7C1_CHECKPOINT.md`. This audit adds no code.
+
+## 11. Phase 7C.2-B implementation status (foundation only)
+
+Implemented per §9 step 7C.2-B, narrowed by instruction (no device
+forwarding yet):
+
+- **New `:gateway` module** (`com.mysvcs.gateway`, pure JDK+Kotlin, zero
+  deps, Java 17): `GatewayRuntime` (dial-out JDK `HttpClient` WebSocket
+  with Bearer + `X-Mysvcs-Role: gateway` headers, `hello` handshake,
+  heartbeat sender, tick loop, bounded-capped-backoff reconnect),
+  `GatewayLinkTracker` (pure state machine: CONNECTED only with fresh
+  config; terminal UNAUTHORIZED/REVOKED/CONFIG_REJECTED; UNCONFIGURED /
+  CONFIG_STALE / STALE fail-closed), `GatewayJson` (minimal parser),
+  CLI `Main` (token via env/file, optional PKCS12 truststore or lab
+  trust-all, never prints secrets).
+- **Broker (additive only):** `GatewayRecord.configVersion` (bumped on
+  device add/remove), `GatewayLinkRegistry` (live links, config push,
+  terminal revoke frame + socket close, `closeAll()` on shutdown — found
+  necessary by test: broker stop otherwise leaves established WS
+  session sockets open), gateway-role branch in `WsSession`
+  (`hello-ok` + immediate `config` push, `heartbeat`→`heartbeat-ok`,
+  `config-request`). Existing app contracts untouched; all 21 broker
+  tests pass unchanged.
+- **Identity separation:** gateway authenticates with its own enrolled
+  token (broker-asserted `gatewayId`/`companyId` verified against
+  locally configured expectations; mismatch ⇒ fail closed terminal).
+- **Verification:** `GatewayFoundationTest` 8/8 lab tests — connect +
+  config apply + broker-side link visibility; bad-token UNAUTHORIZED
+  terminal; revoke push ⇒ REVOKED; device-add config v2 push; stale
+  config ⇒ CONFIG_STALE (heartbeat does not refresh config age);
+  bounded reconnect after broker stop terminates DISCONNECTED; expired
+  token rejected at handshake; **wss loopback** with a keytool-generated
+  lab PKCS12 (broker TLS + gateway truststore). No device traffic is
+  forwarded; §9 steps 7C.2-C+ remain future work.

@@ -43,6 +43,7 @@ object WsSession {
         store: GatewayStore,
         registry: ChannelRegistry,
         audit: AuditLog,
+        gatewayLinks: GatewayLinkRegistry,
         authenticate: (String?) -> GatewayRecord?
     ) {
         socket.tcpNoDelay = true
@@ -111,6 +112,13 @@ object WsSession {
             }
         }
 
+        // Phase 7C.2-B: independent gateway runtime link (dial-out identity +
+        // config sync + heartbeat). Carries NO device traffic in this phase.
+        if (headers["x-mysvcs-role"].equals("gateway", ignoreCase = true)) {
+            serveGatewaySession(socket, gw, input, store, gatewayLinks, audit, ::sendText, ::sendRaw)
+            return
+        }
+
         val broker = WsBroker82(config, store, registry, audit)
         val fragBuf = java.io.ByteArrayOutputStream()
         var fragActive = false
@@ -162,6 +170,79 @@ object WsSession {
         } finally {
             for (id in myChannels) registry.close(id, gw.gatewayId, "ws-session-end")
             audit.log(gw.gatewayId, gw.companyId, "ws-close", null, "ok")
+            try { socket.close() } catch (_: Exception) { }
+        }
+    }
+
+    /** Gateway-role session: hello/config/heartbeat/revoke frames only. */
+    private fun serveGatewaySession(
+        socket: Socket,
+        gw: GatewayRecord,
+        input: InputStream,
+        store: GatewayStore,
+        gatewayLinks: GatewayLinkRegistry,
+        audit: AuditLog,
+        sendText: (String) -> Unit,
+        sendRaw: (Int, ByteArray) -> Unit
+    ) {
+        val link = GatewayLink(gw.gatewayId, gw.companyId, sendText) {
+            try { socket.close() } catch (_: Exception) { }
+        }
+        gatewayLinks.register(link)
+        store.heartbeat(gw)
+        sendText(JsonMini.objJson(
+            "op" to JsonMini.strField("hello-ok"),
+            "gatewayId" to JsonMini.strField(gw.gatewayId),
+            "companyId" to JsonMini.strField(gw.companyId),
+            "label" to JsonMini.strField(gw.label),
+            "expiresAtMs" to gw.expiresAtMs.toString(),
+            "configVersion" to gw.configVersion.toString(),
+            "serverTimeMs" to System.currentTimeMillis().toString()
+        ))
+        link.send(GatewayLinkRegistry.configFrame(gw))
+        try {
+            loop@ while (true) {
+                val frame = try {
+                    readFrame(input, 64 * 1024)
+                } catch (_: FrameIdleTimeout) {
+                    sendRaw(OP_PING, ByteArray(0))
+                    continue@loop
+                } ?: break@loop
+                when (frame.opcode) {
+                    OP_PING -> sendRaw(OP_PONG, frame.payload)
+                    OP_PONG -> { }
+                    OP_CLOSE -> { sendRaw(OP_CLOSE, frame.payload); break@loop }
+                    OP_TEXT, OP_BINARY -> {
+                        val msg = String(frame.payload, Charsets.UTF_8)
+                        val body = try { JsonMini.asObject(JsonMini.parse(msg)) } catch (_: Exception) { null }
+                        when (body?.let { JsonMini.str(it, "op") }) {
+                            "heartbeat" -> {
+                                val now = System.currentTimeMillis()
+                                store.heartbeat(gw, now)
+                                store.touch(gw, now)
+                                sendText(JsonMini.objJson(
+                                    "op" to JsonMini.strField("heartbeat-ok"),
+                                    "gatewayId" to JsonMini.strField(gw.gatewayId),
+                                    "expiresAtMs" to gw.expiresAtMs.toString(),
+                                    "configVersion" to gw.configVersion.toString(),
+                                    "serverTimeMs" to now.toString()
+                                ))
+                            }
+                            "config-request" -> link.send(GatewayLinkRegistry.configFrame(gw))
+                            "hello" -> { /* duplicate hello on a live link: re-send config */
+                                link.send(GatewayLinkRegistry.configFrame(gw))
+                            }
+                            else -> sendText("{\"op\":\"error\",\"error\":\"unknown-gateway-op\"}")
+                        }
+                    }
+                    else -> sendText("{\"op\":\"error\",\"error\":\"bad-opcode\"}")
+                }
+            }
+        } catch (_: Exception) {
+            // Gateway went away mid-session: cleanup below.
+        } finally {
+            gatewayLinks.unregister(gw.gatewayId)
+            audit.log(gw.gatewayId, gw.companyId, "gateway-link", null, "ok", "disconnected")
             try { socket.close() } catch (_: Exception) { }
         }
     }

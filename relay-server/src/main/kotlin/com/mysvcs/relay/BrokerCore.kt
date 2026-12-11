@@ -111,6 +111,8 @@ data class GatewayRecord(
     val expiresAtMs: Long,
     @Volatile var lastHeartbeatMs: Long = 0L,
     @Volatile var lastActivityMs: Long = 0L,
+    /** Phase 7C.2-B: monotonic allowlist version pushed to a linked gateway. */
+    @Volatile var configVersion: Long = 1L,
     val devices: MutableSet<AuthorizedDevice> = ConcurrentHashMap.newKeySet()
 ) {
     fun statusAt(now: Long, staleAfterMs: Long): GatewayStatus {
@@ -173,7 +175,7 @@ class GatewayStore(
 
     fun addDevice(gatewayId: String, device: AuthorizedDevice): Boolean {
         val rec = byId[gatewayId] ?: return false
-        rec.devices.add(device)
+        if (rec.devices.add(device)) rec.configVersion++
         audit.log(rec.gatewayId, rec.companyId, "device-add", "${device.host}:${device.port}/${device.proto}", "ok")
         return true
     }
@@ -181,6 +183,7 @@ class GatewayStore(
     fun removeDevice(gatewayId: String, device: AuthorizedDevice): Boolean {
         val rec = byId[gatewayId] ?: return false
         val removed = rec.devices.remove(device)
+        if (removed) rec.configVersion++
         audit.log(rec.gatewayId, rec.companyId, "device-remove", "${device.host}:${device.port}/${device.proto}", if (removed) "ok" else "noop")
         return true
     }
@@ -199,6 +202,86 @@ class GatewayStore(
                 .joinToString("") { "%02x".format(it) }
     }
 }
+
+/**
+ * Phase 7C.2-B: live gateway links. A gateway runtime dials OUT to the
+ * broker over the WS mux with header `X-Mysvcs-Role: gateway`; the broker
+ * registers the link here and pushes versioned config frames (and a
+ * terminal revoke frame) over it. The link carries NO device traffic in
+ * this phase — connection/identity/config-sync foundation only.
+ */
+class GatewayLink(
+    val gatewayId: String,
+    val companyId: String,
+    private val sendText: (String) -> Unit,
+    private val closeAction: () -> Unit
+) {
+    fun send(frame: String) { try { sendText(frame) } catch (_: Exception) { } }
+    fun close() { try { closeAction() } catch (_: Exception) { } }
+}
+
+class GatewayLinkRegistry(private val audit: AuditLog) {
+    private val links = ConcurrentHashMap<String, GatewayLink>()
+
+    fun register(link: GatewayLink) {
+        links.put(link.gatewayId, link)
+        audit.log(link.gatewayId, link.companyId, "gateway-link", null, "ok", "connected")
+    }
+
+    fun unregister(gatewayId: String) {
+        links.remove(gatewayId)
+    }
+
+    fun get(gatewayId: String): GatewayLink? = links[gatewayId]
+
+    fun isLinked(gatewayId: String): Boolean = links.containsKey(gatewayId)
+
+    /** Broker shutdown: drop every gateway link socket (sessions unregister themselves). */
+    fun closeAll() {
+        val snapshot = links.values.toList()
+        links.clear()
+        snapshot.forEach { it.close() }
+    }
+
+    /** Push the current versioned allowlist config to the linked gateway, if any. */
+    fun pushConfig(rec: GatewayRecord): Boolean {
+        val link = links[rec.gatewayId] ?: return false
+        link.send(configFrame(rec))
+        audit.log(rec.gatewayId, rec.companyId, "gateway-config-push", "devices=${rec.devices.size}", "ok", "v=${rec.configVersion}")
+        return true
+    }
+
+    /** Terminal revoke: notify the gateway (fail closed there), then drop the link. */
+    fun notifyRevoked(gatewayId: String, companyId: String?) {
+        val link = links.remove(gatewayId) ?: return
+        link.send("{\"op\":\"revoke\",\"gatewayId\":${JsonMini.strField(gatewayId)}}")
+        audit.log(gatewayId, companyId, "gateway-link", null, "ok", "revoked")
+        link.close()
+    }
+
+    companion object {
+        fun configFrame(rec: GatewayRecord): String {
+            val devs = rec.devices.sortedWith(compareBy({ it.host.lowercase() }, { it.port }, { it.proto.name }))
+                .joinToString(",") { dev ->
+                    JsonMini.objJson(
+                        "host" to JsonMini.strField(dev.host),
+                        "port" to dev.port.toString(),
+                        "proto" to JsonMini.strField(dev.proto.name.lowercase())
+                    )
+                }
+            return JsonMini.objJson(
+                "op" to JsonMini.strField("config"),
+                "gatewayId" to JsonMini.strField(rec.gatewayId),
+                "companyId" to JsonMini.strField(rec.companyId),
+                "label" to JsonMini.strField(rec.label),
+                "configVersion" to rec.configVersion.toString(),
+                "expiresAtMs" to rec.expiresAtMs.toString(),
+                "devices" to "[$devs]"
+            )
+        }
+    }
+}
+
 
 /**
  * One proxied TCP connection. A daemon reader thread moves bytes into a bounded
