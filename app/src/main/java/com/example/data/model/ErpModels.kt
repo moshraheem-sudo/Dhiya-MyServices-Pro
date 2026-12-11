@@ -445,6 +445,10 @@ data class NetworkDevice(
     val companyId: String = "",
     val name: String = "",
     val vendor: String = DeviceVendor.MIKROTIK.name,
+    /** Phase 7B.3 (recovered original form): model, region link, management protocol (additive). */
+    val model: String = "",
+    val region: String? = null,
+    val managementProtocol: String? = null,
     val category: String = DeviceCategory.WIRELESS.name,
     val ipAddress: String = "",
     val macAddress: String = "",

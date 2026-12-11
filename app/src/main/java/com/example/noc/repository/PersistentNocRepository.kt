@@ -477,7 +477,8 @@ class PersistentNocRepository(
         username: String,
         plaintextSecret: String,
         snmpPrivProtocol: String = "NONE",
-        readOnlyEnforced: Boolean = true
+        readOnlyEnforced: Boolean = true,
+        sshHostKeyPin: String = ""
     ): DeviceCredentialProfile {
         val existing = if (id.isNotBlank()) dao.getCredentialById(id) else null
         val encrypted = if (plaintextSecret.isNotBlank()) {
@@ -495,6 +496,7 @@ class PersistentNocRepository(
             username = username.trim(),
             encryptedSecret = encrypted,
             snmpPrivProtocol = snmpPrivProtocol,
+            sshHostKeyPin = sshHostKeyPin.ifBlank { existing?.sshHostKeyPin.orEmpty() },
             readOnlyEnforced = readOnlyEnforced,
             lastUsedMillis = System.currentTimeMillis()
         )

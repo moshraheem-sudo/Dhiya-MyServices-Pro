@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -21,7 +22,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -635,7 +638,7 @@ fun SubscriberNocBindingDialog(
 fun AddCredentialProfileDialog(
     initial: DeviceCredentialProfile?,
     onDismiss: () -> Unit,
-    onSave: (id: String, label: String, host: String, port: Int, proto: ManagementProtocol, user: String, secret: String, snmpPriv: String) -> Unit
+    onSave: (id: String, label: String, host: String, port: Int, proto: ManagementProtocol, user: String, secret: String, snmpPriv: String, sshPin: String) -> Unit
 ) {
     var label by remember { mutableStateOf(initial?.label.orEmpty()) }
     var host by remember { mutableStateOf(initial?.host ?: "10.250.0.1") }
@@ -647,6 +650,7 @@ fun AddCredentialProfileDialog(
                 ManagementProtocol.ROUTEROS_API_PLAIN -> "8728"
                 ManagementProtocol.ROUTEROS_API_TLS -> "8729"
                 ManagementProtocol.SNMPV2C, ManagementProtocol.SNMPV3 -> "161"
+                ManagementProtocol.SSH -> "22"
                 else -> "443"
             }
         )
@@ -654,6 +658,12 @@ fun AddCredentialProfileDialog(
     var username by remember { mutableStateOf(initial?.username ?: "noc_readonly") }
     var secret by remember { mutableStateOf("") }
     var useAes by remember { mutableStateOf(initial?.snmpPrivProtocol == "AES") }
+    var sshPin by remember { mutableStateOf(initial?.sshHostKeyPin.orEmpty()) }
+    val validation = com.example.noc.config.DeviceConfigValidation.validateCredentialInput(
+        host = host, port = port.toIntOrNull() ?: -1, protocol = protocol, username = username,
+        secretPresent = secret.isNotBlank(), snmpPrivProtocol = if (useAes) "AES" else "NONE",
+        sshHostKeyPin = sshPin, existingSecretStored = initial?.hasStoredSecret == true
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -676,7 +686,8 @@ fun AddCredentialProfileDialog(
                         ManagementProtocol.ROUTEROS_API_PLAIN,
                         ManagementProtocol.ROUTEROS_API_TLS,
                         ManagementProtocol.SNMPV3,
-                        ManagementProtocol.SNMPV2C
+                        ManagementProtocol.SNMPV2C,
+                        ManagementProtocol.SSH
                     ).forEach { p ->
                         FilterChip(selected = protocol == p, onClick = { protocol = p }, label = { Text(p.labelEn, maxLines = 1, softWrap = false) })
                     }
@@ -694,6 +705,21 @@ fun AddCredentialProfileDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (protocol == ManagementProtocol.SSH) {
+                    OutlinedTextField(
+                        value = sshPin, onValueChange = { sshPin = it },
+                        label = { Text(tr("بصمة مضيف SSH (SHA256…)", "SSH Host-Key Pin (SHA256…)")) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        tr("سجّل البصمة خارجياً أولاً (ssh-keygen -lf). بدونها يرفض التطبيق اتصال SSH.", "Record the fingerprint out-of-band first (ssh-keygen -lf). Without it SSH is refused."),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                validation.errors.firstOrNull()?.let { e ->
+                    Text(e.messageAr, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                }
                 if (protocol == ManagementProtocol.SNMPV3) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(tr("تشفير الخصوصية AES-128", "SNMPv3 AES-128 Privacy"), style = MaterialTheme.typography.bodySmall)
@@ -703,7 +729,7 @@ fun AddCredentialProfileDialog(
             }
         },
         confirmButton = {
-            Button(enabled = host.isNotBlank() && (secret.isNotBlank() || initial?.hasStoredSecret == true), onClick = {
+            Button(enabled = validation.isValid, onClick = {
                 onSave(
                     initial?.id.orEmpty(),
                     label.trim().ifBlank { "${protocol.labelEn} @ $host" },
@@ -712,10 +738,96 @@ fun AddCredentialProfileDialog(
                     protocol,
                     username.trim(),
                     secret,
-                    if (useAes) "AES" else "NONE"
+                    if (useAes) "AES" else "NONE",
+                    sshPin.trim()
                 )
             }) { Text(tr("تشفير وحفظ", "Encrypt & Save")) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(tr("إلغاء", "Cancel")) } }
+    )
+}
+
+/**
+ * Phase 7B.3 — isolated SAFE read-only diagnostic dialog.
+ * Enforces (via SafeDiagnosticRunner): explicit approval, allowlist
+ * (loopback/private auto; public/hostname only exact allowlist),
+ * per-host rate limit, timeouts, sanitized output. SSH never authenticates here.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SafeDiagnosticsDialog(
+    onDismiss: () -> Unit,
+    onRun: suspend (com.example.noc.engine.SafeDiagnosticRunner.Target, Boolean, Set<String>) -> com.example.noc.engine.SafeDiagnosticRunner.Report
+) {
+    var host by remember { mutableStateOf("192.168.88.1") }
+    var protocol by remember { mutableStateOf(ManagementProtocol.ROUTEROS_API_PLAIN) }
+    var port by remember(protocol) {
+        mutableStateOf(
+            when (protocol) {
+                ManagementProtocol.ROUTEROS_API_PLAIN -> "8728"
+                ManagementProtocol.ROUTEROS_API_TLS -> "8729"
+                ManagementProtocol.SNMPV2C, ManagementProtocol.SNMPV3 -> "161"
+                ManagementProtocol.SSH -> "22"
+                else -> "443"
+            }
+        )
+    }
+    var username by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    var allowlist by remember { mutableStateOf("") }
+    var approved by remember { mutableStateOf(false) }
+    var running by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf<com.example.noc.engine.SafeDiagnosticRunner.Report?>(null) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("تشخيص آمن للقراءة فقط", "Safe Read-Only Diagnostic")) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    tr("اتصال واحد مقصود لهدف مسموح فقط. لا تعديل إطلاقاً. SSH = فحص TCP فقط دون دخول.", "One deliberate connection to an allowed target. No changes ever. SSH = TCP check only, no login."),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text(tr("IP / المضيف", "IP / Host")) }, modifier = Modifier.fillMaxWidth())
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(
+                        ManagementProtocol.ROUTEROS_API_PLAIN, ManagementProtocol.ROUTEROS_API_TLS,
+                        ManagementProtocol.ROUTEROS_REST, ManagementProtocol.SNMPV2C,
+                        ManagementProtocol.SNMPV3, ManagementProtocol.SSH
+                    ).forEach { p ->
+                        FilterChip(selected = protocol == p, onClick = { protocol = p }, label = { Text(p.labelEn, maxLines = 1, softWrap = false) })
+                    }
+                }
+                OutlinedTextField(value = port, onValueChange = { port = it.filter { c -> c.isDigit() } }, label = { Text(tr("المنفذ", "Port")) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(tr("المستخدم / SNMP Community", "Username / SNMP Community")) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text(tr("كلمة المرور (لا تُحفظ هنا)", "Password (not stored here)")) }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = allowlist, onValueChange = { allowlist = it }, label = { Text(tr("قائمة سماح إضافية (افصل بفاصلة)", "Extra allowlist (comma-separated)")) }, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = approved, onCheckedChange = { approved = it })
+                    Text(tr("أوافق وأتحمّل مسؤولية هذا الفحص اليدوي الواحد", "I approve and take responsibility for this single manual check"), style = MaterialTheme.typography.labelMedium)
+                }
+                report?.let { r ->
+                    Text(r.render(), style = MaterialTheme.typography.labelSmall, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = approved && host.isNotBlank() && !running,
+                onClick = {
+                    running = true
+                    val target = com.example.noc.engine.SafeDiagnosticRunner.Target(
+                        host = host.trim(), port = port.toIntOrNull() ?: 8728, protocol = protocol,
+                        username = username.trim(), secret = secret
+                    )
+                    val hosts = allowlist.split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                    scope.launch {
+                        report = onRun(target, approved, hosts)
+                        running = false
+                    }
+                }
+            ) { Text(tr("تشغيل التشخيص", "Run Diagnostic")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("إغلاق", "Close")) } }
     )
 }

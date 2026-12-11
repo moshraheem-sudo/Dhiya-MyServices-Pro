@@ -342,8 +342,8 @@ private fun SavedCredentialsSectionCard(
     }
 
     if (showAddCred) {
-        AddCredentialProfileDialog(initial = null, onDismiss = { showAddCred = false }) { id, label, host, port, proto, user, secret, priv ->
-            viewModel.nocSaveCredentialProfile(id, label, host, port, proto, user, secret, priv)
+        AddCredentialProfileDialog(initial = null, onDismiss = { showAddCred = false }) { id, label, host, port, proto, user, secret, priv, sshPin ->
+            viewModel.nocSaveCredentialProfile(id, label, host, port, proto, user, secret, priv, sshPin)
             showAddCred = false
         }
     }

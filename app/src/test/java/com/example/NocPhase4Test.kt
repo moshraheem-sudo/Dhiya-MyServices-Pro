@@ -235,7 +235,7 @@ class NocPhase4Test {
 
         // Open with Room v3 + MIGRATION_1_2 & MIGRATION_2_3
         val migratedDb = Room.databaseBuilder(context, NocDatabase::class.java, dbName)
-            .addMigrations(NocDatabase.MIGRATION_1_2, NocDatabase.MIGRATION_2_3)
+            .addMigrations(NocDatabase.MIGRATION_1_2, NocDatabase.MIGRATION_2_3, NocDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
 

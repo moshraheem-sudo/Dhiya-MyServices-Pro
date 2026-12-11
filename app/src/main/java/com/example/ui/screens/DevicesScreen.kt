@@ -561,6 +561,10 @@ private fun AddEditNetworkDeviceDialog(
     var ccq by remember { mutableStateOf((initial?.ccqPercent ?: 95L).toString()) }
     var opticalRx by remember { mutableStateOf((initial?.opticalRxDbm ?: -19.0).toString()) }
     var vendorMenu by remember { mutableStateOf(false) }
+    var model by remember { mutableStateOf(initial?.model.orEmpty()) }
+    var region by remember { mutableStateOf(initial?.region.orEmpty()) }
+    var protocol by remember { mutableStateOf(initial?.managementProtocol) }
+    val deviceValidation = com.example.noc.config.DeviceConfigValidation.validateNodeInput(name, ip, vendor.name)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -574,6 +578,18 @@ private fun AddEditNetworkDeviceDialog(
                 OutlinedTextField(value = ip, onValueChange = { ip = it }, label = { Text("IP Address") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = mac, onValueChange = { mac = it }, label = { Text("MAC Address") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = sector, onValueChange = { sector = it }, label = { Text(tr("السكتر / المنفذ", "Sector / PON")) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text(tr("الموديل (اختياري)", "Model (optional)")) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = region, onValueChange = { region = it }, label = { Text(tr("المنطقة (اختياري)", "Region (optional)")) }, modifier = Modifier.fillMaxWidth())
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(selected = protocol == null, onClick = { protocol = null }, label = { Text(tr("ICMP فقط", "ICMP only"), maxLines = 1, softWrap = false) })
+                    com.example.noc.model.ManagementProtocol.entries.forEach { p ->
+                        if (p == com.example.noc.model.ManagementProtocol.ICMP_TCP || p == com.example.noc.model.ManagementProtocol.AGENT_RELAY) return@forEach
+                        FilterChip(selected = protocol == p.name, onClick = { protocol = p.name }, label = { Text(p.labelEn, maxLines = 1, softWrap = false) })
+                    }
+                }
+                deviceValidation.errors.firstOrNull()?.let { e ->
+                    Text(e.messageAr, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                }
 
                 ExposedDropdownMenuBox(expanded = vendorMenu, onExpandedChange = { vendorMenu = !vendorMenu }) {
                     OutlinedTextField(
@@ -606,7 +622,7 @@ private fun AddEditNetworkDeviceDialog(
         },
         confirmButton = {
             Button(
-                enabled = name.isNotBlank(),
+                enabled = deviceValidation.isValid,
                 onClick = {
                     val companyId = initial?.companyId?.ifBlank { null } ?: state.activeCompany?.id ?: state.companies.firstOrNull()?.id.orEmpty()
                     viewModel.saveNetworkDevice(
@@ -614,6 +630,9 @@ private fun AddEditNetworkDeviceDialog(
                             companyId = companyId,
                             name = name.trim(),
                             vendor = vendor.name,
+                            model = model.trim(),
+                            region = region.trim().ifBlank { null },
+                            managementProtocol = protocol,
                             category = category.name,
                             ipAddress = ip.trim(),
                             macAddress = mac.trim(),

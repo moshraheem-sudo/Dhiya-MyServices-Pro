@@ -10,6 +10,7 @@ enum class TelemetrySource(val labelAr: String, val labelEn: String) {
     SNMPV2C_POLL("SNMPv2c", "SNMPv2c"),
     RADIUS_ACCT("محاسبة RADIUS", "RADIUS Accounting"),
     SITE_AGENT_PUSH("وكيل الموقع", "Site Agent"),
+    SSH_RO("SSH (قراءة فقط)", "SSH (RO)"),
     MANUAL_ENTRY("إدخال يدوي", "Manual Entry")
 }
 
@@ -93,6 +94,7 @@ enum class ManagementProtocol(val labelAr: String, val labelEn: String) {
     SNMPV3("SNMPv3 (USM)", "SNMPv3"),
     SNMPV2C("SNMPv2c (RO)", "SNMPv2c"),
     ICMP_TCP("ICMP / TCP Probe", "ICMP / TCP Probe"),
+    SSH("SSH (RO)", "SSH (RO)"),
     AGENT_RELAY("Site Agent Push", "Site Agent Push")
 }
 
@@ -263,6 +265,9 @@ data class DeviceCredentialProfile(
     val username: String,
     val hasStoredSecret: Boolean,
     val snmpPrivProtocol: String = "NONE",
+    /** Phase 7B.3: pinned SSH host-key fingerprint (SHA256 base64, ssh-keygen format).
+     *  Empty => SSH fails closed (AUTH_FAILED) until a pin is recorded out-of-band. */
+    val sshHostKeyPin: String = "",
     val readOnlyEnforced: Boolean = true,
     val lastUsedMillis: Long = 0L
 )

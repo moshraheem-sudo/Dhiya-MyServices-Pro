@@ -121,10 +121,16 @@ fun NocScreen(
     var editingNode by remember { mutableStateOf<NocNode?>(null) }
     var showNodeDialog by remember { mutableStateOf(false) }
     var ticketOutage by remember { mutableStateOf<NocOutage?>(null) }
+    var showSafeDiag by remember { mutableStateOf(false) }
 
     val noc = state.noc
     val companyId = state.activeCompany?.id ?: state.companies.firstOrNull()?.id ?: "comp_noor"
     val isLiveMode = noc.workspaceMode == NocWorkspaceMode.LIVE_PERSISTENT
+    if (showSafeDiag) {
+        SafeDiagnosticsDialog(onDismiss = { showSafeDiag = false }) { target, approved, allowlist ->
+            viewModel.nocRunSafeDiagnostic(target, approved, allowlist)
+        }
+    }
     val openOutages = noc.outages.filter { it.status != OutageStatus.RESOLVED }
     val activeSessions = noc.sessions.count { it.status == PppoeSessionStatus.ACTIVE }
     val affectedSubs = openOutages.sumOf { it.affectedSubscribersCount }
@@ -233,6 +239,12 @@ fun NocScreen(
                                 onClick = { viewModel.nocSetWorkspaceMode(NocWorkspaceMode.SYNTHETIC_DEMO) },
                                 label = { Text(tr("وضع المحاكاة", "Synthetic Demo"), maxLines = 1, softWrap = false) },
                                 modifier = Modifier.testTag("noc_mode_demo_chip")
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = { showSafeDiag = true },
+                                label = { Text(tr("تشخيص آمن", "Safe Diagnostic"), maxLines = 1, softWrap = false) },
+                                modifier = Modifier.testTag("noc_safe_diag_chip")
                             )
                         }
                     }

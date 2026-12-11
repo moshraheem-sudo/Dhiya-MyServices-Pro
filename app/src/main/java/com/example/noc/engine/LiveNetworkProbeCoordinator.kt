@@ -120,6 +120,7 @@ class LiveNetworkProbeCoordinator(
         val assessment = OutageAssessment.assess(gate.state, nextFailures, routeVerified())
         val updated = node.copy(
             state = NocNodeState.DEGRADED,
+            packetLossPct = 100.0,
             freshness = if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN,
             telemetryQuality = TelemetryQuality.MISSING_INTERIM,
             consecutiveFailures = nextFailures
@@ -477,6 +478,71 @@ class LiveNetworkProbeCoordinator(
         val proto = credential?.protocol ?: node.managementProtocol
 
         when (proto) {
+            ManagementProtocol.SSH -> {
+                // Phase 7B.3: SSH read-only probe through the selected transport.
+                // Fail-closed: requires credential + secret + pinned host-key fingerprint.
+                if (credential != null && secret.isNotBlank()) {
+                    val host = credential.host.ifBlank { node.ipAddress }
+                    // Fail-closed BEFORE any traffic: no pin, no connection attempt at all.
+                    if (credential.sshHostKeyPin.isBlank()) {
+                        val assessment = OutageAssessment.assess(ConnectivityState.AUTH_FAILED, node.consecutiveFailures + 1, routeVerified())
+                        val updated = node.copy(state = NocNodeState.DEGRADED, packetLossPct = 100.0, consecutiveFailures = node.consecutiveFailures + 1)
+                        val pt = TelemetryPoint(
+                            timestampMillis = now, nodeId = node.id,
+                            rxMbps = updated.rxMbps, txMbps = updated.txMbps,
+                            latencyMs = updated.latencyMs, packetLossPct = updated.packetLossPct,
+                            signalDbm = updated.signalDbm, temperatureC = updated.temperatureC,
+                            quality = TelemetryQuality.MISSING_INTERIM, source = updated.telemetrySource,
+                            freshness = if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN
+                        )
+                        return NodeProbeOutcome(
+                            node = updated,
+                            point = pt,
+                            summary = "SSH host-key pin missing for $host — pin out-of-band first. ${assessment.summaryEn}",
+                            assessment = assessment,
+                            transportKind = transport?.kind
+                        )
+                    }
+                    transportGate(host, credential.port)?.let { gate ->
+                        return suspectedOutcome(node, gate, now)
+                    }
+                    val executor = com.example.noc.transport.JSchReadOnlySshExecutor.fromTransport(
+                        transport ?: com.example.noc.transport.DirectDeviceTransport(),
+                        pinnedFingerprints = mapOf(host.trim() to credential.sshHostKeyPin.trim())
+                    )
+                    val command = when {
+                        node.vendor.contains("ubiquiti", true) -> "mca-status"
+                        node.vendor.contains("mikrotik", true) -> "/system resource print"
+                        else -> "/interface print"
+                    }
+                    val out = executor.executeWithSecret(host, credential.port, credential.username, secret, command)
+                    if (out is ProbeOutcome.UdpReplied) {
+                        val firstLine = out.bytes.toString(Charsets.UTF_8).lineSequence().firstOrNull()?.take(160).orEmpty()
+                        val updatedNode = node.copy(
+                            rawReachable = true,
+                            state = NocNodeState.ONLINE,
+                            telemetrySource = TelemetrySource.SSH_RO,
+                            telemetryQuality = TelemetryQuality.VALID,
+                            latencyMs = out.latencyMs.coerceAtLeast(1L),
+                            lastPollMillis = now,
+                            freshness = DataFreshness.MEASURED,
+                            consecutiveFailures = 0,
+                            snmpProfileSummary = "SSH RO: $firstLine"
+                        )
+                        val pt = TelemetryPoint(
+                            timestampMillis = now, nodeId = node.id,
+                            rxMbps = updatedNode.rxMbps, txMbps = updatedNode.txMbps,
+                            latencyMs = updatedNode.latencyMs, packetLossPct = updatedNode.packetLossPct,
+                            signalDbm = updatedNode.signalDbm, temperatureC = updatedNode.temperatureC,
+                            quality = TelemetryQuality.VALID, source = TelemetrySource.SSH_RO,
+                            freshness = DataFreshness.MEASURED
+                        )
+                        return NodeProbeOutcome(updatedNode, pt, summary = "SSH RO OK: $firstLine", transportKind = transport?.kind)
+                    }
+                    // SSH failure falls through to LAN ICMP/TCP reachability below.
+                }
+            }
+
             ManagementProtocol.ROUTEROS_REST,
             ManagementProtocol.ROUTEROS_API_PLAIN,
             ManagementProtocol.ROUTEROS_API_TLS -> {

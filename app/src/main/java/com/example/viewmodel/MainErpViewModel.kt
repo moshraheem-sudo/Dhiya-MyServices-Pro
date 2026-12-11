@@ -118,6 +118,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -1517,7 +1518,8 @@ class MainErpViewModel(
         protocol: ManagementProtocol,
         username: String,
         secret: String,
-        snmpPrivProtocol: String
+        snmpPrivProtocol: String,
+        sshHostKeyPin: String = ""
     ) = viewModelScope.launch {
         val repo = persistentNocRepo ?: return@launch
         val cid = activeCompanyIdForNoc()
@@ -1531,7 +1533,8 @@ class MainErpViewModel(
             username = username,
             plaintextSecret = secret,
             snmpPrivProtocol = snmpPrivProtocol,
-            readOnlyEnforced = true
+            readOnlyEnforced = true,
+            sshHostKeyPin = sshHostKeyPin
         )
         notifySuccess("تم تشفير وحفظ بيانات الوصول عبر AndroidKeyStore")
     }
@@ -2259,6 +2262,40 @@ class MainErpViewModel(
     fun nocDeleteTowerPlacement(id: String) = viewModelScope.launch {
         persistentNocRepo?.deleteTowerPlacement(id, activeCompanyIdForNoc())
         notifySuccess("تم حذف تموضع الجهاز")
+    }
+
+    // Phase 7B.3: safe read-only diagnostics (allowlisted target + manual approval + rate limit enforced in runner)
+    private val safeDiagnosticRunner = com.example.noc.engine.SafeDiagnosticRunner(transport = routingTransport)
+
+    suspend fun nocRunSafeDiagnostic(
+        target: com.example.noc.engine.SafeDiagnosticRunner.Target,
+        approved: Boolean,
+        allowlistHosts: Set<String> = emptySet()
+    ): com.example.noc.engine.SafeDiagnosticRunner.Report {
+        safeDiagnosticRunner.setAllowlist(allowlistHosts)
+        return safeDiagnosticRunner.run(target, approved)
+    }
+
+    // Phase 7B.3: automatic tower arrangement from site devices (idempotent: skips placed nodes)
+    fun nocAutoArrangeTower(siteId: String) = viewModelScope.launch {
+        val repo = persistentNocRepo ?: return@launch
+        if (_nocWorkspaceMode.value != NocWorkspaceMode.LIVE_PERSISTENT) return@launch
+        val cid = activeCompanyIdForNoc()
+        val snap = repo.observeLiveSnapshot().first()
+        var levels = snap.towerLevels.filter { it.siteId == siteId }
+        if (levels.isEmpty()) {
+            val created = listOf(
+                com.example.noc.model.TowerLevel("lvl_${java.util.UUID.randomUUID().toString().take(8)}", cid, siteId, 3, "Links", 30.0),
+                com.example.noc.model.TowerLevel("lvl_${java.util.UUID.randomUUID().toString().take(8)}", cid, siteId, 2, "Sectors", 20.0),
+                com.example.noc.model.TowerLevel("lvl_${java.util.UUID.randomUUID().toString().take(8)}", cid, siteId, 1, "Cabinet", 5.0)
+            )
+            created.forEach { repo.saveTowerLevel(it) }
+            levels = created
+        }
+        val placed = snap.towerPlacements.filter { it.siteId == siteId }.mapNotNull { it.nodeId }.toSet()
+        val placements = com.example.noc.engine.TowerAutoArrange.arrange(cid, siteId, snap.nodes, snap.sectors, levels, placed)
+        placements.forEach { repo.saveTowerPlacement(it) }
+        notifySuccess("تم ترتيب ${placements.size} جهاز على البرج تلقائياً")
     }
 
     // --- Phase 5: Persistent Monitoring, Alert Lifecycle, Preventive Maintenance & Backups ---

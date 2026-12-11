@@ -39,7 +39,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PreventiveMaintenanceEntity::class,
         DeviceInspectionEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class NocDatabase : RoomDatabase() {
@@ -350,6 +350,13 @@ abstract class NocDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Phase 7B.3: SSH host-key pin on credential profiles (fail-closed when empty)
+                db.execSQL("ALTER TABLE `noc_device_credentials` ADD COLUMN `sshHostKeyPin` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): NocDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -357,7 +364,7 @@ abstract class NocDatabase : RoomDatabase() {
                     NocDatabase::class.java,
                     "myservices_noc_persistent.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -287,6 +287,7 @@ data class DeviceCredentialEntity(
     val username: String,
     val encryptedSecret: String,
     val snmpPrivProtocol: String,
+    @androidx.room.ColumnInfo(defaultValue = "") val sshHostKeyPin: String = "",
     val readOnlyEnforced: Boolean,
     val lastUsedMillis: Long
 )
@@ -478,6 +479,7 @@ fun DeviceCredentialEntity.toDomain() = DeviceCredentialProfile(
     username = username,
     hasStoredSecret = encryptedSecret.isNotBlank(),
     snmpPrivProtocol = snmpPrivProtocol,
+    sshHostKeyPin = sshHostKeyPin,
     readOnlyEnforced = readOnlyEnforced,
     lastUsedMillis = lastUsedMillis
 )

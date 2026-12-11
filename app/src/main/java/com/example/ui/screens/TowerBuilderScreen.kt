@@ -131,6 +131,13 @@ fun TowerBuilderScreen(
                             modifier = Modifier.testTag("tower_add_level_btn")
                         )
                         Spacer(modifier = Modifier.width(6.dp))
+                        CompactOutlinedButton(
+                            text = tr("رتّب لي", "Auto-arrange"),
+                            icon = Icons.Filled.SyncAlt,
+                            onClick = { viewModel.nocAutoArrangeTower(selectedSiteId!!) },
+                            modifier = Modifier.testTag("tower_auto_arrange_btn")
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         CompactButton(
                             text = tr("+ جهاز", "+ Device"),
                             icon = Icons.Filled.Add,
