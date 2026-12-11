@@ -100,11 +100,13 @@ fun SubscriberWorkspaceScreen(
                         IconButton(
                             onClick = {
                                 val nocNow = state.noc
-                                val subBinding = nocNow.subscriberBindings.firstOrNull { it.subscriberId == subscriber.id }
-                                val subSession = nocNow.sessions.firstOrNull {
-                                    it.subscriberId == subscriber.id || it.username.equals(subscriber.username, ignoreCase = true)
+                                val subBinding = nocNow.subscriberBindings.firstOrNull {
+                                    it.companyId == subscriber.companyId && it.subscriberId == subscriber.id
                                 }
-                                val subAssoc = nocNow.subscriberAssociations.firstOrNull { it.subscriberId == subscriber.id }
+                                val subSession = SubscriberAnalyticsEngine.resolveSession(nocNow, subscriber)
+                                val subAssoc = nocNow.subscriberAssociations.firstOrNull {
+                                    it.companyId == subscriber.companyId && it.subscriberId == subscriber.id
+                                }
                                 val subSite = nocNow.sites.firstOrNull { it.id == (subBinding?.siteId ?: subSession?.siteId ?: subAssoc?.siteId) }
                                 val subSector = nocNow.sectors.firstOrNull { it.id == (subBinding?.sectorId ?: subSession?.sectorId ?: subAssoc?.sectorId) }
                                 val pdf = ExportPrintHelper.generateDocumentPdf(
@@ -150,30 +152,37 @@ fun SubscriberWorkspaceScreen(
         }
 
         val noc = state.noc
+        // Phase 7D.4: company-isolated resolution, shared session preference.
         val binding = remember(noc.subscriberBindings, subscriber.id) {
-            noc.subscriberBindings.firstOrNull { it.subscriberId == subscriber.id }
+            noc.subscriberBindings.firstOrNull {
+                it.companyId == subscriber.companyId && it.subscriberId == subscriber.id
+            }
         }
         val assoc = remember(noc.subscriberAssociations, subscriber.id) {
-            noc.subscriberAssociations.firstOrNull { it.subscriberId == subscriber.id }
+            noc.subscriberAssociations.firstOrNull {
+                it.companyId == subscriber.companyId && it.subscriberId == subscriber.id
+            }
         }
         val session = remember(noc.sessions, subscriber.id, subscriber.username) {
-            noc.sessions.firstOrNull {
-                it.subscriberId == subscriber.id || it.username.equals(subscriber.username, ignoreCase = true)
-            }
+            SubscriberAnalyticsEngine.resolveSession(noc, subscriber)
         }
         val boundSite = noc.sites.firstOrNull { it.id == (binding?.siteId ?: session?.siteId ?: assoc?.siteId) }
         val boundSector = noc.sectors.firstOrNull { it.id == (binding?.sectorId ?: session?.sectorId ?: assoc?.sectorId) }
         val boundNode = noc.nodes.firstOrNull { it.id == (binding?.nodeId ?: session?.nasNodeId ?: assoc?.cpeNodeId) }
-        val boundOnu = noc.onus.firstOrNull { it.id == (binding?.onuId ?: assoc?.onuId) || it.subscriberId == subscriber.id }
+        val boundOnu = noc.onus.firstOrNull {
+            it.companyId == subscriber.companyId &&
+                (it.id == (binding?.onuId ?: assoc?.onuId) || it.subscriberId == subscriber.id)
+        }
         val boundPon = noc.ponPorts.firstOrNull { it.id == (binding?.ponPortId ?: boundOnu?.ponPortId ?: assoc?.ponPortId) }
         val boundOlt = noc.olts.firstOrNull { it.id == (boundPon?.oltId ?: boundOnu?.oltId ?: assoc?.oltId) }
         val boundBox = noc.distributionBoxes.firstOrNull { it.id == (binding?.distributionBoxId ?: boundOnu?.boxId) }
 
         val cpeDevices = remember(state.networkDevices, binding?.networkDeviceId, subscriber.ipAddress, subscriber.macAddress) {
             state.networkDevices.filter { dev ->
-                dev.id == binding?.networkDeviceId ||
-                    (!subscriber.ipAddress.isNullOrBlank() && dev.ipAddress == subscriber.ipAddress) ||
-                    (!subscriber.macAddress.isNullOrBlank() && dev.macAddress.equals(subscriber.macAddress, ignoreCase = true))
+                (dev.companyId.isBlank() || dev.companyId == subscriber.companyId) &&
+                    (dev.id == binding?.networkDeviceId ||
+                        (!subscriber.ipAddress.isNullOrBlank() && dev.ipAddress == subscriber.ipAddress) ||
+                        (!subscriber.macAddress.isNullOrBlank() && dev.macAddress.equals(subscriber.macAddress, ignoreCase = true)))
             }
         }
         // Phase 7D.3: company-checked subscriber-scoped analytics resolution.
@@ -486,7 +495,9 @@ fun SubscriberWorkspaceScreen(
 
     if (showBindDialog && subscriber != null) {
         val noc = state.noc
-        val existingBinding = noc.subscriberBindings.firstOrNull { it.subscriberId == subscriber.id }
+        val existingBinding = noc.subscriberBindings.firstOrNull {
+            it.companyId == subscriber.companyId && it.subscriberId == subscriber.id
+        }
         SubscriberNocBindingDialog(
             companyId = subscriber.companyId.ifBlank { state.activeCompany?.id.orEmpty() },
             subscriber = subscriber,

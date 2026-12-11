@@ -106,13 +106,15 @@ fun SubscriberDetailContent(
     var showNocBindDialog by remember { mutableStateOf(false) }
     var showCpeFetchDialog by remember { mutableStateOf(false) }
 
+    // Phase 7D.4: company-isolated resolution (foreign-company records with
+    // a colliding subscriber id/username must never bind to this subscriber).
     val nocBinding = remember(state.noc.subscriberBindings, subscriber.id) {
-        state.noc.subscriberBindings.firstOrNull { it.subscriberId == subscriber.id }
+        state.noc.subscriberBindings.firstOrNull {
+            it.companyId == subscriber.companyId && it.subscriberId == subscriber.id
+        }
     }
     val nocSession = remember(state.noc.sessions, subscriber.id, subscriber.username) {
-        state.noc.sessions.firstOrNull {
-            it.subscriberId == subscriber.id || it.username.equals(subscriber.username, ignoreCase = true)
-        }
+        SubscriberAnalyticsEngine.resolveSession(state.noc, subscriber)
     }
     val boundSite = remember(state.noc.sites, nocBinding, nocSession) {
         val sid = nocBinding?.siteId ?: nocSession?.siteId
@@ -134,11 +136,18 @@ fun SubscriberDetailContent(
         state.noc.nodes.firstOrNull { it.id == nid }
     }
     val assoc = remember(state.noc.subscriberAssociations, subscriber.id) {
-        state.noc.subscriberAssociations.firstOrNull { it.subscriberId == subscriber.id }
+        state.noc.subscriberAssociations.firstOrNull {
+            it.companyId == subscriber.companyId && it.subscriberId == subscriber.id
+        }
     }
     // Phase 7B.5: linked CPE device record for the explicit read-only fetch.
+    // Phase 7D.4: explicit foreign-company devices rejected (blank-company
+    // legacy records tolerated, they carry no other-company claim).
     val linkedDevice = remember(state.networkDevices, subscriber.id) {
-        state.networkDevices.firstOrNull { it.subscriberId == subscriber.id }
+        state.networkDevices.firstOrNull {
+            it.subscriberId == subscriber.id &&
+                (it.companyId.isBlank() || it.companyId == subscriber.companyId)
+        }
     }
     val nodeHistory = remember(state.noc.telemetryHistory, boundNode) {
         val nid = boundNode?.id ?: return@remember emptyList()
@@ -458,10 +467,7 @@ fun SubscriberDetailContent(
             SubscriberAnalyticsEngine.resolve(state.noc, subscriber, linkedDevice)
         }
         val sheetSession = remember(state.noc.sessions, subscriber.id, subscriber.username) {
-            state.noc.sessions.firstOrNull {
-                it.companyId == subscriber.companyId &&
-                    (it.subscriberId == subscriber.id || it.username.equals(subscriber.username, ignoreCase = true))
-            }
+            SubscriberAnalyticsEngine.resolveSession(state.noc, subscriber)
         }
         Spacer(modifier = Modifier.height(12.dp))
         SubscriberTopologyAnalyticsCard(

@@ -10,6 +10,7 @@ import com.example.noc.model.NocSubscriberBinding
 import com.example.noc.model.OnuDevice
 import com.example.noc.model.OpticalReadingSample
 import com.example.noc.model.PppoeSession
+import com.example.noc.model.PppoeSessionStatus
 import com.example.noc.model.TelemetryPoint
 import com.example.noc.model.TelemetryQuality
 import com.example.noc.model.TelemetrySource
@@ -87,10 +88,7 @@ object SubscriberAnalyticsEngine {
         val binding = state.subscriberBindings.firstOrNull {
             it.companyId == companyId && it.subscriberId == subscriber.id
         }
-        val session = state.sessions.firstOrNull {
-            it.companyId == companyId &&
-                (it.subscriberId == subscriber.id || it.username.equals(subscriber.username, ignoreCase = true))
-        }
+        val session = resolveSession(state, subscriber)
 
         // --- Subscriber-scoped CPE node (never a tower/router/AP stand-in) ---
         fun companyNode(id: String?): NocNode? =
@@ -183,6 +181,25 @@ object SubscriberAnalyticsEngine {
             topologySegments = buildTopologySegments(state, subscriber, binding, session, cpeNode, linkedDevice, linkedOnu, companyId)
         )
     }
+
+    /**
+     * Phase 7D.4 acceptance: the subscriber's current session within their
+     * company. Prefers an ACTIVE session, then the most recently updated
+     * interim — after a reconnect the closed predecessor must not shadow
+     * the live session's counters. Shared by engine + sheet + workspace
+     * so every surface reads the same session.
+     */
+    fun resolveSession(state: NocSnapshot, subscriber: Subscriber): PppoeSession? =
+        state.sessions
+            .filter {
+                it.companyId == subscriber.companyId &&
+                    (it.subscriberId == subscriber.id || it.username.equals(subscriber.username, ignoreCase = true))
+            }
+            .sortedWith(
+                compareByDescending<PppoeSession> { it.status == PppoeSessionStatus.ACTIVE }
+                    .thenByDescending { it.lastInterimMillis }
+            )
+            .firstOrNull()
 
     /** Points of one CPE node: company already verified by caller; sorted, timestamp-deduped, duplicate-quality filtered. */
     internal fun scopedTelemetryPoints(state: NocSnapshot, cpeNode: NocNode): List<TelemetryPoint> {

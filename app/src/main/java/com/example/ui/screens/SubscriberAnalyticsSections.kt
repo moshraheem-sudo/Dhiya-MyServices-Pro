@@ -313,9 +313,12 @@ internal fun SubscriberConsumptionAnalyticsCard(
             }
             Text(
                 text = if (data.consumptionFromSamples)
-                    tr("محسوب من قياسات جهاز المشترك", "Calculated from CPE measurements")
+                    // Phase 7D.4: interval integration between samples is an estimate — label it as such.
+                    tr("مقدّر من قياسات جهاز المشترك", "Estimated from CPE measurements")
                 else
-                    tr("من عدادات الجلسة للفترة الحالية", "From session counters (current period)"),
+                    // Phase 7D.4: counters belong to the current session only
+                    // (a reconnect starts new accumulators) — say exactly that.
+                    tr("من عدادات الجلسة الحالية", "From current-session counters"),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
