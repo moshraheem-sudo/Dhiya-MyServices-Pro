@@ -3,7 +3,10 @@ package com.example.noc.transport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,6 +26,7 @@ class HttpRelayDeviceTransport(
         .connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
 ) : DeviceTransport {
     override val kind: TransportKind = TransportKind.RELAY_HTTP
+    fun isConfigured(): Boolean = !baseUrl.isNullOrBlank()
     private fun base(): String? = baseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
     private fun blocked(op: String) = ProbeOutcome.Failed(
         ConnectivityState.UNSUPPORTED,
@@ -32,33 +36,38 @@ class HttpRelayDeviceTransport(
     private suspend fun post(path: String, body: JSONObject): ProbeOutcome = postJson(path, body).first
 
     /** Returns outcome + raw JSON body (for channel lifecycle). Cancellation cancels the OkHttp call. */
-    suspend fun postJson(path: String, body: JSONObject): Pair<ProbeOutcome, JSONObject?> = withContext(Dispatchers.IO) {
-        val b = base() ?: return@withContext blocked(path) to null
+    suspend fun postJson(path: String, body: JSONObject): Pair<ProbeOutcome, JSONObject?> {
+        val b = base() ?: return blocked(path) to null
         val token = tokenProvider()
-            ?: return@withContext ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "Relay token missing", 0) to null
+            ?: return ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "Relay token missing", 0) to null
         val start = System.currentTimeMillis()
-        var call: Call? = null
-        try {
+        return suspendCancellableCoroutine { cont ->
             val req = Request.Builder().url(b + path)
                 .header("Authorization", "Bearer $token")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-            val c = client.newCall(req); call = c
-            try { currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { runCatching { c.cancel() } } } catch (_: Throwable) {}
-            c.execute().use { resp ->
-                val text = runCatching { resp.body?.string() }.getOrNull().orEmpty()
-                val json = runCatching { if (text.isNotBlank()) JSONObject(text) else null }.getOrNull()
-                val outcome = when {
-                    resp.code == 401 || resp.code == 403 -> ProbeOutcome.Failed(
-                        ConnectivityState.AUTH_FAILED, "relay HTTP " + resp.code, System.currentTimeMillis() - start)
-                    resp.isSuccessful -> ProbeOutcome.TcpConnected(System.currentTimeMillis() - start)
-                    else -> ProbeOutcome.Failed(
-                        ConnectivityState.UNREACHABLE, "relay HTTP " + resp.code, System.currentTimeMillis() - start)
+            val c = client.newCall(req)
+            cont.invokeOnCancellation { runCatching { c.cancel() } }
+            c.enqueue(object : Callback {
+                override fun onResponse(call: Call, resp: okhttp3.Response) {
+                    val result = resp.use {
+                        val text = runCatching { resp.body?.string() }.getOrNull().orEmpty()
+                        val json = runCatching { if (text.isNotBlank()) JSONObject(text) else null }.getOrNull()
+                        val outcome = when {
+                            resp.code == 401 || resp.code == 403 -> ProbeOutcome.Failed(
+                                ConnectivityState.AUTH_FAILED, "relay HTTP " + resp.code, System.currentTimeMillis() - start)
+                            resp.isSuccessful -> ProbeOutcome.TcpConnected(System.currentTimeMillis() - start)
+                            else -> ProbeOutcome.Failed(
+                                ConnectivityState.UNREACHABLE, "relay HTTP " + resp.code, System.currentTimeMillis() - start)
+                        }
+                        outcome to json
+                    }
+                    if (cont.isActive) cont.resume(result)
                 }
-                outcome to json
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e
-        } catch (e: Exception) {
-            ProbeOutcome.Failed(ConnectivityState.TIMEOUT, e.localizedMessage ?: "relay failure", System.currentTimeMillis() - start) to null
+                override fun onFailure(call: Call, e: java.io.IOException) {
+                    if (cont.isActive) cont.resume(
+                        ProbeOutcome.Failed(ConnectivityState.TIMEOUT, e.localizedMessage ?: "relay failure", System.currentTimeMillis() - start) to null)
+                }
+            })
         }
     }
 
@@ -72,6 +81,15 @@ class HttpRelayDeviceTransport(
         post("/pipe/close", JSONObject().put("op", "close").put("channel", channelId))
     suspend fun pingChannel(channelId: String): ProbeOutcome =
         post("/pipe/ping", JSONObject().put("op", "ping").put("channel", channelId))
+    /** Phase 7B.2: TCP stream payload ops over an open channel (request/response polling). */
+    suspend fun writeChannel(channelId: String, data: ByteArray): ProbeOutcome =
+        post("/pipe/write", JSONObject().put("op", "write").put("channel", channelId).put("data", b64(data)))
+    suspend fun readChannel(channelId: String, maxBytes: Int = 65536): Pair<ProbeOutcome, ByteArray?> {
+        val (outcome, json) = postJson("/pipe/read", JSONObject().put("op", "read").put("channel", channelId).put("max", maxBytes))
+        val bytes = json?.optString("data")?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
+        return outcome to bytes
+    }
 
     private fun b64(data: ByteArray): String = Base64.getEncoder().encodeToString(data)
 
@@ -89,6 +107,29 @@ class HttpRelayDeviceTransport(
     ): ProbeOutcome {
         if (base() == null) return blocked("http")
         return post("/pipe/http", JSONObject().put("op", "http").put("host", host).put("port", port).put("path", path).put("https", useHttps))
+    }
+
+    /** Phase 7B.2: full REST exchange via broker. Broker replies 200 {status, body(b64)};
+     *  broker-level errors map to null (fail closed). Device credentials are forwarded to
+     *  the broker over this authenticated channel only; never logged. */
+    override suspend fun httpExchange(
+        host: String, port: Int, path: String, useHttps: Boolean,
+        headers: Map<String, String>, basicAuth: String?, timeoutMs: Int
+    ): HttpExchangeOutcome? {
+        if (base() == null) return null
+        val req = JSONObject().put("op", "http").put("host", host).put("port", port)
+            .put("path", path).put("https", useHttps)
+        if (headers.isNotEmpty()) req.put("headers", JSONObject(headers as Map<*, *>))
+        if (!basicAuth.isNullOrBlank()) req.put("auth", basicAuth)
+        val (outcome, json) = postJson("/pipe/http", req)
+        if (outcome.state != ConnectivityState.MEASURED || json == null) return null
+        val status = json.optInt("status", -1)
+        if (status <= 0) return null
+        val bodyB64 = json.optString("body").ifBlank { json.optString("data") }
+        val body = if (bodyB64.isBlank()) "" else runCatching {
+            String(Base64.getDecoder().decode(bodyB64), Charsets.UTF_8)
+        }.getOrDefault("")
+        return HttpExchangeOutcome(status, body, outcome.latencyMs)
     }
 }
 
@@ -121,7 +162,7 @@ class WsRelayDeviceTransport(
         return try {
             ws.send(json)
             kotlinx.coroutines.withTimeoutOrNull(timeoutMs.toLong()) { reply.await() }
-        } catch (e: Exception) { null } finally { ws.close(1000, null) }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null } finally { ws.close(1000, null) }
     }
 
     override suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int): ProbeOutcome {
@@ -156,6 +197,133 @@ class WsRelayDeviceTransport(
         host: String, port: Int, path: String, useHttps: Boolean,
         headers: Map<String, String>, timeoutMs: Int
     ): ProbeOutcome = httpFallback.httpGet(host, port, path, useHttps, headers, timeoutMs)
+
+    override suspend fun httpExchange(
+        host: String, port: Int, path: String, useHttps: Boolean,
+        headers: Map<String, String>, basicAuth: String?, timeoutMs: Int
+    ): HttpExchangeOutcome? =
+        if (httpFallback.isConfigured()) httpFallback.httpExchange(host, port, path, useHttps, headers, basicAuth, timeoutMs) else null
+
+    /** Phase 7B.2: TCP streaming socket over the WS mux. Broker protocol (clean-room):
+     *  client {op:open,host,port,tls} -> broker {op:opened,channel:id};
+     *  client {op:write,channel,data:b64}; broker {op:data,channel,data:b64} / {op:closed,channel};
+     *  client {op:close,channel}. Returns null when WS mux/token unconfigured (fail closed). */
+    override fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int): java.net.Socket? {
+        if (wsUrl.isBlank()) return null
+        val token = tokenProvider()
+        if (token.isBlank()) return null
+        val socket = WsRelaySocket(host, port)
+        val request = okhttp3.Request.Builder().url(wsUrl).header("Authorization", "Bearer $token").build()
+        val ws = client.newWebSocket(request, socket.listener())
+        socket.ws = ws
+        val openReq = JSONObject().put("op", "open").put("host", host).put("port", port).put("tls", useTls)
+        if (!ws.send(openReq.toString())) { runCatching { ws.close(1000, null) }; return null }
+        val opened = try { socket.openLatch.await(timeoutMs.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS) } catch (e: InterruptedException) { false }
+        if (!opened || socket.channelId == null) { runCatching { ws.close(1000, null) }; return null }
+        return socket
+    }
+}
+
+/** [java.net.Socket] backed by a WS relay channel: reads poll broker data frames
+ *  honoring soTimeout; writes send base64 frames. Close sends the close op once. */
+internal class WsRelaySocket(private val targetHost: String, private val targetPort: Int) : java.net.Socket() {
+    @Volatile var ws: okhttp3.WebSocket? = null
+    @Volatile var channelId: String? = null
+    val openLatch = java.util.concurrent.CountDownLatch(1)
+    private val queue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+    private val eofMarker = ByteArray(0)
+    @Volatile private var closedFlag = false
+    @Volatile private var eofSeen = false
+
+    fun listener(): okhttp3.WebSocketListener = object : okhttp3.WebSocketListener() {
+        override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+            val json = runCatching { JSONObject(text) }.getOrNull() ?: return
+            when (json.optString("op")) {
+                "opened", "open" -> {
+                    channelId = json.optString("channel").ifBlank { json.optString("id") }.takeIf { it.isNotBlank() }
+                    openLatch.countDown()
+                }
+                "data" -> {
+                    val ch = json.optString("channel")
+                    if (channelId == null || ch.isBlank() || ch == channelId) {
+                        val bytes = runCatching { Base64.getDecoder().decode(json.optString("data")) }.getOrNull()
+                        if (bytes != null) queue.offer(bytes)
+                    }
+                }
+                "closed" -> { queue.offer(eofMarker); openLatch.countDown() }
+            }
+        }
+        override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+            queue.offer(eofMarker); openLatch.countDown()
+        }
+        override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+            queue.offer(eofMarker); openLatch.countDown()
+        }
+    }
+
+    private val input = object : java.io.InputStream() {
+        private var buf: ByteArray? = null
+        private var pos = 0
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            val cur = buf
+            if (cur != null && pos < cur.size) {
+                val n = minOf(len, cur.size - pos)
+                System.arraycopy(cur, pos, b, off, n); pos += n; return n
+            }
+            if (eofSeen) return -1
+            val timeoutMs = try { soTimeout } catch (e: Exception) { 0 }
+            val deadline = if (timeoutMs > 0) System.currentTimeMillis() + timeoutMs else Long.MAX_VALUE
+            while (true) {
+                val waitMs = if (deadline == Long.MAX_VALUE) 50L else (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+                val chunk = try { queue.poll(waitMs.coerceAtMost(50L), java.util.concurrent.TimeUnit.MILLISECONDS) } catch (e: InterruptedException) { null }
+                if (chunk === eofMarker) { eofSeen = true; return -1 }
+                if (chunk != null) {
+                    if (chunk.isEmpty()) continue
+                    buf = chunk; pos = 0
+                    val n = minOf(len, chunk.size)
+                    System.arraycopy(chunk, 0, b, off, n); pos = n; return n
+                }
+                if (System.currentTimeMillis() >= deadline) throw java.net.SocketTimeoutException("WS relay read timeout")
+                if (closedFlag) return -1
+            }
+        }
+        override fun available(): Int = if (buf != null && pos < buf!!.size) buf!!.size - pos else 0
+    }
+
+    private val output = object : java.io.OutputStream() {
+        override fun write(b: Int) { write(byteArrayOf(b.toByte())) }
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            val w = ws ?: throw java.io.IOException("WS relay socket not connected")
+            val ch = channelId ?: throw java.io.IOException("WS relay channel not opened")
+            if (closedFlag) throw java.io.IOException("WS relay socket closed")
+            val data = if (off == 0 && len == b.size) b else b.copyOfRange(off, off + len)
+            val msg = JSONObject().put("op", "write").put("channel", ch)
+                .put("data", Base64.getEncoder().encodeToString(data)).toString()
+            if (!w.send(msg)) throw java.io.IOException("WS relay send queue full/closed")
+        }
+    }
+
+    override fun getInputStream(): java.io.InputStream = input
+    override fun getOutputStream(): java.io.OutputStream = output
+    override fun isClosed(): Boolean = closedFlag
+    override fun isConnected(): Boolean = channelId != null && !closedFlag
+    override fun getInetAddress(): java.net.InetAddress? = runCatching { java.net.InetAddress.getByName(targetHost) }.getOrNull()
+    override fun getPort(): Int = targetPort
+    override fun close() {
+        if (closedFlag) return
+        closedFlag = true
+        val w = ws; val ch = channelId
+        if (w != null && ch != null) {
+            runCatching { w.send(JSONObject().put("op", "close").put("channel", ch).toString()) }
+        }
+        runCatching { w?.close(1000, null) }
+        queue.offer(eofMarker)
+    }
 }
 
 object ReadOnlyCommandPolicy {

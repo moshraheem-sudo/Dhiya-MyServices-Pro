@@ -110,6 +110,13 @@ class NocPhase5Test {
     private lateinit var context: Context
     private lateinit var db: NocDatabase
     private lateinit var repo: PersistentNocRepository
+    private val vmStore = androidx.lifecycle.ViewModelStore()
+
+    private fun registerVm(vm: MainErpViewModel): MainErpViewModel {
+        vmStore.put("vm-" + System.nanoTime(), vm)
+        return vm
+    }
+
 
     @Before
     fun setUp() {
@@ -132,6 +139,22 @@ class NocPhase5Test {
 
     @After
     fun tearDown() {
+        // Cancel VM-scoped Room collectors before closing the in-memory DB,
+        // otherwise a late collect hits the closed database and Robolectric
+        // surfaces it as UncaughtExceptionsBeforeTest in the next test.
+        vmStore.clear()
+        // Let cancelled Room collectors / in-flight queries settle before closing:
+        // a query finishing after close throws into the next test's TestScope.
+        runCatching {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            db.queryExecutor.execute { latch.countDown() }
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        repeat(5) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(50)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         db.close()
     }
 
@@ -584,7 +607,7 @@ class NocPhase5Test {
     @Test
     fun composeNocIntelligenceScreen_rendersAllFiveTabsAndActions() {
         val prefs = AppPreferencesRepository(context)
-        val vm = MainErpViewModel(
+        val vm = registerVm(MainErpViewModel(
             userId = "test_guest",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -592,7 +615,7 @@ class NocPhase5Test {
             prefsRepo = prefs,
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context)
-        )
+        ))
         runBlocking {
             repo.saveSite(NocSite("s1", "comp_noor", "Tower 1", "T1", "Karrada", freshness = DataFreshness.MEASURED))
             repo.saveNode(NocNode("n1", "comp_noor", "s1", name = "Core-1", role = NocNodeRole.CORE_ROUTER, vendor = "MikroTik", firmwareVersion = "7.14", ipAddress = "10.2.0.1", rawReachable = true, latencyMs = 18L, freshness = DataFreshness.MEASURED))
@@ -702,7 +725,7 @@ class NocPhase5Test {
     @Test
     fun composeTeamPreventiveTab_rendersSchedulesAndInspections() {
         val prefs = AppPreferencesRepository(context)
-        val vm = MainErpViewModel(
+        val vm = registerVm(MainErpViewModel(
             userId = "test_guest",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -710,7 +733,7 @@ class NocPhase5Test {
             prefsRepo = prefs,
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context)
-        )
+        ))
         runBlocking {
             repo.savePreventiveSchedule(
                 PreventiveMaintenanceSchedule("pm_ui_1", "comp_noor", AlertTargetType.SITE, "s1", "Tower Alpha", "Clean Fiber & Battery", cadenceDays = 30, nextDueMillis = System.currentTimeMillis() - 1000L)

@@ -33,6 +33,19 @@ class JSchReadOnlySshExecutor(
 ) : ReadOnlySshExecutor {
 
     companion object {
+        /** Phase 7B.2: executor whose SSH TCP connection is opened through [transport]. */
+        fun fromTransport(
+            transport: DeviceTransport,
+            pinnedFingerprints: Map<String, String> = emptyMap(),
+            connectTimeoutMs: Int = 8000,
+            execTimeoutMs: Int = 15000
+        ): JSchReadOnlySshExecutor = JSchReadOnlySshExecutor(
+            pinnedFingerprints = pinnedFingerprints,
+            connectTimeoutMs = connectTimeoutMs,
+            execTimeoutMs = execTimeoutMs,
+            socketProvider = { h, p -> TransportSockets.tcpConnector(transport)(h, p, false) }
+        )
+
         fun sha256Fingerprint(hostKeyBlob: ByteArray): String =
             "SHA256:" + Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(hostKeyBlob)).trimEnd('=')
     }

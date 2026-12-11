@@ -1,10 +1,12 @@
 package com.example
 
 import android.content.Context
+import android.os.Looper
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.room.Room
+import org.robolectric.Shadows
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.preferences.AppPreferencesRepository
 import com.example.core.utils.ProbeResult
@@ -102,6 +104,13 @@ class NocPhase3IntegrationTest {
     private lateinit var context: Context
     private lateinit var db: NocDatabase
     private lateinit var repo: PersistentNocRepository
+    private val vmStore = androidx.lifecycle.ViewModelStore()
+
+    private fun registerVm(vm: MainErpViewModel): MainErpViewModel {
+        vmStore.put("vm-" + System.nanoTime(), vm)
+        return vm
+    }
+
 
     @Before
     fun setUp() {
@@ -124,6 +133,22 @@ class NocPhase3IntegrationTest {
 
     @After
     fun tearDown() {
+        // Cancel VM-scoped Room collectors before closing the in-memory DB,
+        // otherwise a late collect hits the closed database and Robolectric
+        // surfaces it as UncaughtExceptionsBeforeTest in the next test.
+        vmStore.clear()
+        // Let cancelled Room collectors / in-flight queries settle before closing:
+        // a query finishing after close throws into the next test's TestScope.
+        runCatching {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            db.queryExecutor.execute { latch.countDown() }
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        repeat(5) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(50)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         db.close()
     }
 
@@ -432,7 +457,7 @@ class NocPhase3IntegrationTest {
     @Test
     fun viewModel_andComposeUi_bindLiveModeSeparatelyFromDemo_andRenderSubscriberTelemetry() {
         val prefs = AppPreferencesRepository(context)
-        val vm = MainErpViewModel(
+        val vm = registerVm(MainErpViewModel(
             userId = "test_guest",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -440,7 +465,7 @@ class NocPhase3IntegrationTest {
             prefsRepo = prefs,
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context)
-        )
+        ))
         val comp = Company(id = "comp_noor", userId = "test_guest", name = "Noor ISP")
         val sub = Subscriber(id = "sub_1", companyId = "comp_noor", fullName = "Mustafa Ali", username = "mustafa_01", phone = "07701234567", status = SubscriberStatus.ACTIVE.name, online = true)
         runBlocking {
@@ -481,7 +506,7 @@ class NocPhase3IntegrationTest {
     @Test
     fun composeNocScreen_switchesTabs_andModeChips() {
         val prefs = AppPreferencesRepository(context)
-        val vm = MainErpViewModel(
+        val vm = registerVm(MainErpViewModel(
             userId = "test_guest",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -489,7 +514,7 @@ class NocPhase3IntegrationTest {
             prefsRepo = prefs,
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context)
-        )
+        ))
         composeRule.setContent {
             MyServicesProTheme {
                 NocScreen(state = vm.uiState.value, viewModel = vm, onBack = {})

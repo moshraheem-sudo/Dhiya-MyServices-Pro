@@ -3,6 +3,10 @@ package com.example.noc.transport
 import com.example.noc.adapters.ManagementAccessGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Credentials
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -83,6 +87,11 @@ sealed interface ProbeOutcome {
     ) : ProbeOutcome
 }
 
+/** Full HTTP response carried over a transport (Phase 7B.2: REST lifecycle).
+ *  Null from [DeviceTransport.httpExchange] means this transport cannot carry a
+ *  request/response body exchange (e.g. disabled); callers must fail closed. */
+data class HttpExchangeOutcome(val statusCode: Int, val body: String, val latencyMs: Long)
+
 interface DeviceTransport {
     val kind: TransportKind
     suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int = 2000): ProbeOutcome
@@ -94,6 +103,12 @@ interface DeviceTransport {
         host: String, port: Int, path: String, useHttps: Boolean,
         headers: Map<String, String> = emptyMap(), timeoutMs: Int = 3000
     ): ProbeOutcome
+    /** Request/response HTTP exchange returning status + body, through this transport.
+     *  Default null = unsupported (fail closed at callers that need a body, e.g. RouterOS REST). */
+    suspend fun httpExchange(
+        host: String, port: Int, path: String, useHttps: Boolean,
+        headers: Map<String, String> = emptyMap(), basicAuth: String? = null, timeoutMs: Int = 4000
+    ): HttpExchangeOutcome? = null
 }
 
 object DeviceAddressPolicy {
@@ -111,8 +126,27 @@ object DeviceAddressPolicy {
         else ManagementAccessGuard.validateReadOnlyTarget(host, useHttpsOrTunnel)
 }
 
-class DirectDeviceTransport : DeviceTransport {
+class DirectDeviceTransport(
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
+) : DeviceTransport {
     override val kind: TransportKind = TransportKind.DIRECT
+
+    override suspend fun httpExchange(
+        host: String, port: Int, path: String, useHttps: Boolean,
+        headers: Map<String, String>, basicAuth: String?, timeoutMs: Int
+    ): HttpExchangeOutcome? = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val scheme = if (useHttps) "https" else "http"
+        val reqBuilder = Request.Builder().url("$scheme://${host.trim()}:$port$path")
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        if (!basicAuth.isNullOrBlank()) {
+            val parts = basicAuth.split(":", limit = 2)
+            reqBuilder.header("Authorization", Credentials.basic(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "" }))
+        }
+        val resp = httpClient.newCall(reqBuilder.build()).execute()
+        resp.use { HttpExchangeOutcome(it.code, it.body?.string().orEmpty(), System.currentTimeMillis() - start) }
+    }
 
     override fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int): Socket? {
         val sock = if (useTls) javax.net.ssl.SSLSocketFactory.getDefault().createSocket()
@@ -239,6 +273,10 @@ class RoutingDeviceTransport(
         host: String, port: Int, path: String, useHttps: Boolean,
         headers: Map<String, String>, timeoutMs: Int
     ): ProbeOutcome = pick(host).httpGet(host, port, path, useHttps, headers, timeoutMs)
+    override suspend fun httpExchange(
+        host: String, port: Int, path: String, useHttps: Boolean,
+        headers: Map<String, String>, basicAuth: String?, timeoutMs: Int
+    ): HttpExchangeOutcome? = pick(host).httpExchange(host, port, path, useHttps, headers, basicAuth, timeoutMs)
 }
 
 /** Bridges a [DeviceTransport] into the socket/UDP injection points of vendor clients,

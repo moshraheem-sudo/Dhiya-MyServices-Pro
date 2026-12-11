@@ -24,6 +24,8 @@ import com.example.noc.model.OpticalReadingSample
 import com.example.noc.model.PonPort
 import com.example.noc.model.TelemetrySource
 import com.example.noc.repository.PersistentNocRepository
+import com.example.noc.transport.DeviceTransport
+import com.example.noc.transport.TransportSockets
 import java.util.UUID
 
 /**
@@ -127,9 +129,11 @@ object NocPhase4Delegate {
         existingOnus: List<OnuDevice>,
         overrideCommunityOrUser: String? = null,
         overrideSecret: String? = null,
-        snmpVersionOverride: SnmpVersion? = null
+        snmpVersionOverride: SnmpVersion? = null,
+        /** Phase 7B.2: selected transport — SNMP traffic flows through it when set. */
+        transport: DeviceTransport? = null
     ): OltProbeExecutionResult {
-        val snmpClient = RealSnmpClient()
+        val snmpClient = transport?.let { RealSnmpClient(udpExchange = TransportSockets.udpExchange(it)) } ?: RealSnmpClient()
         val effectiveSecret = overrideSecret?.takeIf { it.isNotBlank() }
             ?: if (credProfile != null && persistentRepo != null) {
                 persistentRepo.resolveDecryptedSecret(credProfile.id)

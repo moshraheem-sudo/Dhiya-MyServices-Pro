@@ -120,6 +120,13 @@ class NocPhase6Test {
     private lateinit var context: Context
     private lateinit var db: NocDatabase
     private lateinit var repo: PersistentNocRepository
+    private val vmStore = androidx.lifecycle.ViewModelStore()
+
+    private fun registerVm(vm: MainErpViewModel): MainErpViewModel {
+        vmStore.put("vm-" + System.nanoTime(), vm)
+        return vm
+    }
+
 
     @Before
     fun setUp() {
@@ -145,6 +152,22 @@ class NocPhase6Test {
 
     @After
     fun tearDown() {
+        // Cancel VM-scoped Room collectors before closing the in-memory DB,
+        // otherwise a late collect hits the closed database and Robolectric
+        // surfaces it as UncaughtExceptionsBeforeTest in the next test.
+        vmStore.clear()
+        // Let cancelled Room collectors / in-flight queries settle before closing:
+        // a query finishing after close throws into the next test's TestScope.
+        runCatching {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            db.queryExecutor.execute { latch.countDown() }
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        repeat(5) {
+            drainMainLooper()
+            Thread.sleep(50)
+        }
+        drainMainLooper()
         db.close()
     }
 
@@ -153,7 +176,7 @@ class NocPhase6Test {
             context,
             kotlinx.coroutines.flow.MutableStateFlow(UserUiPreferences())
         )
-        return MainErpViewModel(
+        return registerVm(MainErpViewModel(
             userId = "guest_p6",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -162,7 +185,7 @@ class NocPhase6Test {
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context),
             appContext = context
-        )
+        ))
     }
 
     private fun drainMainLooper() {

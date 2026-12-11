@@ -113,6 +113,13 @@ class NocPhase4Test {
     private lateinit var context: Context
     private lateinit var db: NocDatabase
     private lateinit var repo: PersistentNocRepository
+    private val vmStore = androidx.lifecycle.ViewModelStore()
+
+    private fun registerVm(vm: MainErpViewModel): MainErpViewModel {
+        vmStore.put("vm-" + System.nanoTime(), vm)
+        return vm
+    }
+
 
     @Before
     fun setUp() {
@@ -135,6 +142,22 @@ class NocPhase4Test {
 
     @After
     fun tearDown() {
+        // Cancel VM-scoped Room collectors before closing the in-memory DB,
+        // otherwise a late collect hits the closed database and Robolectric
+        // surfaces it as UncaughtExceptionsBeforeTest in the next test.
+        vmStore.clear()
+        // Let cancelled Room collectors / in-flight queries settle before closing:
+        // a query finishing after close throws into the next test's TestScope.
+        runCatching {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            db.queryExecutor.execute { latch.countDown() }
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        repeat(5) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(50)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         db.close()
     }
 
@@ -624,7 +647,7 @@ class NocPhase4Test {
     @Test
     fun incidentPipeline_createsMaintenanceTask_notification_andSyncsCompletion() = runBlocking {
         val prefs = AppPreferencesRepository(context)
-        val vm = MainErpViewModel(
+        val vm = registerVm(MainErpViewModel(
             userId = "test_guest",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -632,7 +655,7 @@ class NocPhase4Test {
             prefsRepo = prefs,
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context)
-        )
+        ))
         vm.nocSetWorkspaceMode(NocWorkspaceMode.LIVE_PERSISTENT)
 
         val outage = NocOutage(
@@ -695,7 +718,7 @@ class NocPhase4Test {
     @Test
     fun composePhase4Screens_renderFiberManagement_TowerBuilder_NocShortcuts_andAmbiguousSubscriberWarning() {
         val prefs = AppPreferencesRepository(context)
-        val vm = MainErpViewModel(
+        val vm = registerVm(MainErpViewModel(
             userId = "test_guest",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -703,7 +726,7 @@ class NocPhase4Test {
             prefsRepo = prefs,
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context)
-        )
+        ))
         val comp = Company(id = "comp_noor", userId = "test_guest", name = "Noor ISP")
         val sub1 = Subscriber(id = "sub_amb_1", companyId = "comp_noor", fullName = "Zaid Fiber", username = "zaid_f", phone = "0771", packageId = "p1", packageName = "50M", expiryDateMillis = 0L, status = SubscriberStatus.ACTIVE.name, online = true)
         val sub2 = sub1.copy(id = "sub_amb_2", fullName = "Omar Dup", username = "omar_d")
@@ -756,7 +779,7 @@ class NocPhase4Test {
     @Test
     fun composeTowerBuilder_andSubscriberAmbiguousDetail_renderCorrectly() {
         val prefs = AppPreferencesRepository(context)
-        val vm = MainErpViewModel(
+        val vm = registerVm(MainErpViewModel(
             userId = "test_guest",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -764,7 +787,7 @@ class NocPhase4Test {
             prefsRepo = prefs,
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context)
-        )
+        ))
         val comp = Company(id = "comp_noor", userId = "test_guest", name = "Noor ISP")
         val sub1 = Subscriber(id = "sub_amb_1", companyId = "comp_noor", fullName = "Zaid Fiber", username = "zaid_f", phone = "0771", packageId = "p1", packageName = "50M", expiryDateMillis = 0L, status = SubscriberStatus.ACTIVE.name, online = true)
         val sub2 = sub1.copy(id = "sub_amb_2", fullName = "Omar Dup", username = "omar_d")
@@ -810,7 +833,7 @@ class NocPhase4Test {
     @Test
     fun composeSubscriberDetail_rendersAmbiguousAssociationWarning() {
         val prefs = AppPreferencesRepository(context)
-        val vm = MainErpViewModel(
+        val vm = registerVm(MainErpViewModel(
             userId = "test_guest",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -818,7 +841,7 @@ class NocPhase4Test {
             prefsRepo = prefs,
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context)
-        )
+        ))
         val comp = Company(id = "comp_noor", userId = "test_guest", name = "Noor ISP")
         val sub1 = Subscriber(id = "sub_amb_1", companyId = "comp_noor", fullName = "Zaid Fiber", username = "zaid_f", phone = "0771", packageId = "p1", packageName = "50M", expiryDateMillis = 0L, status = SubscriberStatus.ACTIVE.name, online = true)
         val sub2 = sub1.copy(id = "sub_amb_2", fullName = "Omar Dup", username = "omar_d")
@@ -868,7 +891,7 @@ class NocPhase4Test {
     @Test
     fun composeNocScreen_exposesFiberAndTowerBuilderShortcuts() {
         val prefs = AppPreferencesRepository(context)
-        val vm = MainErpViewModel(
+        val vm = registerVm(MainErpViewModel(
             userId = "test_guest",
             isGuestMode = true,
             erpRepo = ErpRepository(context),
@@ -876,7 +899,7 @@ class NocPhase4Test {
             prefsRepo = prefs,
             persistentNocRepo = repo,
             lanMonitor = LanReachabilityMonitor(context)
-        )
+        ))
         composeRule.setContent {
             MyServicesProTheme {
                 NocScreen(state = vm.uiState.value, viewModel = vm, onBack = {})

@@ -90,7 +90,7 @@ class LiveNetworkProbeCoordinator(
      *  (not merely a preflight gate). Null preserves legacy direct clients. */
     private val transport: DeviceTransport? = null,
     private val routeVerified: () -> Boolean = { false },
-    private val restClient: MikroTikRestTransportChannel = MikroTikRestTransportChannel(),
+    private val restClient: MikroTikRestTransportChannel = MikroTikRestTransportChannel(transport = transport),
     private val binaryPlainClient: MikroTikBinaryApiChannel = MikroTikBinaryApiChannel(
         MikroTikProtocolKind.BINARY_API_8728,
         socketConnector = transport?.let { com.example.noc.transport.TransportSockets.tcpConnector(it) }

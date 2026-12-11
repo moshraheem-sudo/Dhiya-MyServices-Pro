@@ -68,7 +68,10 @@ data class MikroTikTelemetryBundle(
 class MikroTikRestTransportChannel(
     private val client: OkHttpClient = defaultHttpClient(),
     private val useHttps: Boolean = true,
-    private val schemeOverride: String? = null
+    private val schemeOverride: String? = null,
+    /** Phase 7B.2: when set, every REST request/response flows through this transport
+     *  (selected route/relay) instead of a direct OkHttp call to the device. */
+    private val transport: com.example.noc.transport.DeviceTransport? = null
 ) : MikroTikTransportChannel {
 
     override val protocolKind: MikroTikProtocolKind = MikroTikProtocolKind.REST_V7_HTTPS
@@ -195,9 +198,34 @@ class MikroTikRestTransportChannel(
         )
     }
 
-    private fun executeGet(handle: RouterOsCredentialHandle, secret: String, path: String): CompanyApiOutcome<String> {
+    private suspend fun executeGet(handle: RouterOsCredentialHandle, secret: String, path: String): CompanyApiOutcome<String> {
         if (handle.username.isBlank() || secret.isBlank()) {
             return CompanyApiOutcome.Unconfigured("أدخل اسم المستخدم وكلمة المرور للوصول إلى RouterOS REST")
+        }
+        if (transport != null) {
+            val tls = schemeOverride?.let { it == "https" } ?: useHttps
+            val guard = ManagementAccessGuard.validateReadOnlyTarget(handle.host, tls)
+            if (guard.isFailure) {
+                return CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked host")
+            }
+            val startT = System.currentTimeMillis()
+            return try {
+                val out = transport.httpExchange(
+                    host = handle.host.trim(), port = handle.port, path = path, useHttps = tls,
+                    headers = mapOf("Accept" to "application/json"),
+                    basicAuth = handle.username.trim() + ":" + secret
+                ) ?: return CompanyApiOutcome.TransportFailure(
+                    "Selected transport ${transport.kind} cannot carry HTTP response body; REST via this route unsupported (fail closed)")
+                val elapsedT = System.currentTimeMillis() - startT
+                when {
+                    out.statusCode == 401 || out.statusCode == 403 ->
+                        CompanyApiOutcome.Unauthorized(out.statusCode, "فشل المصادقة (HTTP ${out.statusCode})")
+                    out.statusCode in 200..299 -> CompanyApiOutcome.Success(out.body, elapsedT)
+                    else -> CompanyApiOutcome.TransportFailure("HTTP ${out.statusCode} on $path")
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                CompanyApiOutcome.TransportFailure(e.localizedMessage ?: "Connection timeout")
+            }
         }
         val scheme = schemeOverride ?: if (useHttps) "https" else "http"
         val url = "$scheme://${handle.host.trim()}:${handle.port}$path"
@@ -219,7 +247,7 @@ class MikroTikRestTransportChannel(
                     else -> CompanyApiOutcome.TransportFailure("HTTP ${resp.code} on $path")
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
             CompanyApiOutcome.TransportFailure(e.localizedMessage ?: "Connection timeout")
         }
     }
