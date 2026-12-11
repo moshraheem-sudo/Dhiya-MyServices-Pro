@@ -39,6 +39,11 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 import com.example.noc.adapters.FiberOltDriverRegistry
+import com.example.noc.transport.ConnectivityState
+import com.example.noc.transport.DeviceTransport
+import com.example.noc.transport.OutageAssessment
+import com.example.noc.transport.ProbeOutcome
+import com.example.noc.transport.TransportKind
 import com.example.noc.adapters.SnmpV3AuthConfig
 import com.example.noc.model.MonitoringProfile
 import com.example.noc.model.MonitoringRunRecord
@@ -67,7 +72,10 @@ data class NodeProbeOutcome(
     val node: NocNode,
     val point: TelemetryPoint,
     val collectedSessions: List<PppoeSession> = emptyList(),
-    val summary: String
+    val summary: String,
+    /** Phase 7B: transport-layer verdict. DEGRADED+suspected != confirmed outage. */
+    val assessment: OutageAssessment? = null,
+    val transportKind: TransportKind? = null
 )
 
 /**
@@ -82,8 +90,36 @@ class LiveNetworkProbeCoordinator(
     private val binaryTlsClient: MikroTikBinaryApiChannel = MikroTikBinaryApiChannel(MikroTikProtocolKind.BINARY_API_TLS_8729),
     private val snmpClient: RealSnmpClient = RealSnmpClient(),
     private val retryPolicy: ProbeRetryPolicy = ProbeRetryPolicy(),
+    /** Phase 7B: when non-null, actual probes are gated/routed through this transport first. */
+    private val transport: DeviceTransport? = null,
+    private val routeVerified: () -> Boolean = { false },
     private val lanProber: suspend (String) -> ProbeResult = { host -> NetworkProbeHelper.probeHost(host) }
 ) : ProbeSchedulerContract {
+
+    /** Returns null when vendor path may proceed; non-null outcome when transport blocks (suspected, never OFFLINE). */
+    private suspend fun transportGate(host: String, port: Int): ProbeOutcome? {
+        val t = transport ?: return null
+        val out = t.tcpConnect(host.trim(), port, timeoutMs = retryPolicy.timeoutMs)
+        return if (out.state == ConnectivityState.MEASURED) null else out
+    }
+
+    private fun suspectedOutcome(node: NocNode, gate: ProbeOutcome, now: Long): NodeProbeOutcome {
+        val nextFailures = node.consecutiveFailures + 1
+        val assessment = OutageAssessment.assess(gate.state, nextFailures, routeVerified())
+        val updated = node.copy(
+            state = NocNodeState.DEGRADED,
+            freshness = if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN,
+            telemetryQuality = TelemetryQuality.MISSING_INTERIM,
+            consecutiveFailures = nextFailures
+        )
+        val pt = TelemetryPoint(
+            timestampMillis = now, nodeId = node.id, rxMbps = updated.rxMbps, txMbps = updated.txMbps,
+            latencyMs = updated.latencyMs, packetLossPct = updated.packetLossPct, signalDbm = updated.signalDbm,
+            temperatureC = updated.temperatureC, quality = TelemetryQuality.MISSING_INTERIM,
+            source = updated.telemetrySource, freshness = updated.freshness
+        )
+        return NodeProbeOutcome(updated, pt, summary = "Transport ${gate.state.name}: ${assessment.summaryEn}", assessment = assessment, transportKind = transport?.kind)
+    }
 
     override val scheduleConfig: SweepScheduleConfig = SweepScheduleConfig(
         daytimeIntervalMinutes = null,
@@ -433,6 +469,9 @@ class LiveNetworkProbeCoordinator(
             ManagementProtocol.ROUTEROS_API_PLAIN,
             ManagementProtocol.ROUTEROS_API_TLS -> {
                 if (credential != null && secret.isNotBlank()) {
+                    transportGate(credential.host.ifBlank { node.ipAddress }, credential.port)?.let { gate ->
+                        return suspectedOutcome(node, gate, now)
+                    }
                     val outcome = executeRouterOsBundle(
                         host = credential.host.ifBlank { node.ipAddress },
                         port = credential.port,
@@ -515,6 +554,7 @@ class LiveNetworkProbeCoordinator(
                         )
                     )
                 }
+                transportGate(target.host, target.port)?.let { gate -> return suspectedOutcome(node, gate, now) }
                 when (val snmpOut = snmpClient.probeVendorMetrics(target, node.vendor)) {
                     is CompanyApiOutcome.Success -> {
                         val m = snmpOut.data
@@ -564,8 +604,15 @@ class LiveNetworkProbeCoordinator(
             ManagementProtocol.AGENT_RELAY -> Unit
         }
 
-        // Fallback / Direct ICMP-TCP Reachability Probe
-        val probe = lanProber(node.ipAddress)
+        // Fallback / Direct ICMP-TCP Reachability Probe (Phase 7B: via transport when configured)
+        val probe = if (transport != null) {
+            var r: ProbeResult? = null
+            for (p in listOf(80, 443, 8291, 22)) {
+                val o = transport.tcpConnect(node.ipAddress.trim(), p, timeoutMs = 900)
+                if (o.state == ConnectivityState.MEASURED) { r = ProbeResult(true, o.latencyMs, "transport ${transport.kind} tcp:$p (${o.latencyMs}ms)"); break }
+            }
+            r ?: ProbeResult(false, 0, "transport ${transport.kind}: unreachable/timeout on management ports (suspected, not confirmed outage)")
+        } else lanProber(node.ipAddress)
         val nextFailures = if (probe.reachable) 0 else node.consecutiveFailures + 1
         val isOfflineNow = !probe.reachable && nextFailures >= retryPolicy.failureThresholdBeforeOffline
         val nextState = when {

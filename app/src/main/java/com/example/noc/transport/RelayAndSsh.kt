@@ -1,7 +1,9 @@
 package com.example.noc.transport
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -27,28 +29,49 @@ class HttpRelayDeviceTransport(
         "HTTP relay '$op' not configured: set operator broker baseUrl + token. Production remote blocked.", 0
     )
 
-    private suspend fun post(path: String, body: JSONObject): ProbeOutcome = withContext(Dispatchers.IO) {
-        val b = base() ?: return@withContext blocked(path)
+    private suspend fun post(path: String, body: JSONObject): ProbeOutcome = postJson(path, body).first
+
+    /** Returns outcome + raw JSON body (for channel lifecycle). Cancellation cancels the OkHttp call. */
+    suspend fun postJson(path: String, body: JSONObject): Pair<ProbeOutcome, JSONObject?> = withContext(Dispatchers.IO) {
+        val b = base() ?: return@withContext blocked(path) to null
         val token = tokenProvider()
-            ?: return@withContext ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "Relay token missing", 0)
+            ?: return@withContext ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "Relay token missing", 0) to null
         val start = System.currentTimeMillis()
+        var call: Call? = null
         try {
             val req = Request.Builder().url(b + path)
                 .header("Authorization", "Bearer $token")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-            client.newCall(req).execute().use { resp ->
-                when {
+            val c = client.newCall(req); call = c
+            try { currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { runCatching { c.cancel() } } } catch (_: Throwable) {}
+            c.execute().use { resp ->
+                val text = runCatching { resp.body?.string() }.getOrNull().orEmpty()
+                val json = runCatching { if (text.isNotBlank()) JSONObject(text) else null }.getOrNull()
+                val outcome = when {
                     resp.code == 401 || resp.code == 403 -> ProbeOutcome.Failed(
                         ConnectivityState.AUTH_FAILED, "relay HTTP " + resp.code, System.currentTimeMillis() - start)
                     resp.isSuccessful -> ProbeOutcome.TcpConnected(System.currentTimeMillis() - start)
                     else -> ProbeOutcome.Failed(
                         ConnectivityState.UNREACHABLE, "relay HTTP " + resp.code, System.currentTimeMillis() - start)
                 }
+                outcome to json
             }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
         } catch (e: Exception) {
-            ProbeOutcome.Failed(ConnectivityState.TIMEOUT, e.localizedMessage ?: "relay failure", System.currentTimeMillis() - start)
+            ProbeOutcome.Failed(ConnectivityState.TIMEOUT, e.localizedMessage ?: "relay failure", System.currentTimeMillis() - start) to null
         }
     }
+
+    /** Channel lifecycle (Phase 7B): open returns broker channel id, close releases it. */
+    suspend fun openChannel(host: String, port: Int): Pair<ProbeOutcome, String?> {
+        val (outcome, json) = postJson("/pipe/open", JSONObject().put("op", "open").put("host", host).put("port", port))
+        val id = json?.optString("channel")?.takeIf { it.isNotBlank() } ?: json?.optString("id")?.takeIf { it.isNotBlank() }
+        return outcome to id
+    }
+    suspend fun closeChannel(channelId: String): ProbeOutcome =
+        post("/pipe/close", JSONObject().put("op", "close").put("channel", channelId))
+    suspend fun pingChannel(channelId: String): ProbeOutcome =
+        post("/pipe/ping", JSONObject().put("op", "ping").put("channel", channelId))
 
     private fun b64(data: ByteArray): String = Base64.getEncoder().encodeToString(data)
 

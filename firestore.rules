@@ -451,11 +451,11 @@ service cloud.firestore {
       match /cards/{cardId} {
         allow get: if isOwner(userId) && isValidId(cardId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(cardId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(cardId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'series', 'serialNumber', 'pinCode', 'packageId', 'packageName', 'cost', 'status', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'series', 'serialNumber', 'pinCode', 'packageId', 'packageName', 'cost', 'status', 'assignedManagerId', 'assignedManagerName', 'usedBySubscriberId', 'usedBySubscriberName', 'createdAt', 'updatedAt']) &&
                          isValidCard(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(cardId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(cardId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidCard(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'series', 'serialNumber', 'pinCode', 'packageId', 'packageName', 'cost', 'status', 'assignedManagerId', 'assignedManagerName', 'usedBySubscriberId', 'usedBySubscriberName', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(cardId);
@@ -464,11 +464,11 @@ service cloud.firestore {
       match /networkDevices/{netDeviceId} {
         allow get: if isOwner(userId) && isValidId(netDeviceId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(netDeviceId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(netDeviceId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'name', 'vendor', 'category', 'ipAddress', 'macAddress', 'online', 'signalDbm', 'ccqPercent', 'lanSpeedMbps', 'opticalRxDbm', 'temperatureC', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'name', 'vendor', 'category', 'ipAddress', 'macAddress', 'online', 'signalDbm', 'ccqPercent', 'lanSpeedMbps', 'opticalRxDbm', 'temperatureC', 'subscriberId', 'subscriberName', 'sector', 'ponPort', 'lanStatus', 'lastCheckedText', 'alertMessage', 'createdAt', 'updatedAt']) &&
                          isValidNetworkDevice(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(netDeviceId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(netDeviceId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidNetworkDevice(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['companyId', 'name', 'vendor', 'category', 'ipAddress', 'macAddress', 'online', 'signalDbm', 'ccqPercent', 'lanSpeedMbps', 'opticalRxDbm', 'temperatureC', 'subscriberId', 'subscriberName', 'sector', 'ponPort', 'lanStatus', 'lastCheckedText', 'alertMessage', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(netDeviceId);
@@ -477,11 +477,11 @@ service cloud.firestore {
       match /transactions/{txId} {
         allow get: if isOwner(userId) && isValidId(txId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(txId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(txId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'type', 'paymentMode', 'title', 'amount', 'costAmount', 'profitAmount', 'actorName', 'settled', 'cancelled', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'type', 'paymentMode', 'title', 'amount', 'costAmount', 'profitAmount', 'actorName', 'settled', 'cancelled', 'occurredAtMillis', 'subscriberId', 'subscriberName', 'managerId', 'employeeId', 'settlementId', 'notes', 'createdAt', 'updatedAt']) &&
                          isValidTransaction(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(txId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(txId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidTransaction(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'amount', 'costAmount', 'profitAmount', 'settled', 'cancelled', 'settlementId', 'notes', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(txId);
@@ -490,11 +490,11 @@ service cloud.firestore {
       match /recurringExpenses/{recId} {
         allow get: if isOwner(userId) && isValidId(recId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(recId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(recId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'title', 'category', 'amount', 'frequency', 'autoAdd', 'paused', 'nextDueMillis', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'title', 'category', 'amount', 'frequency', 'autoAdd', 'paused', 'nextDueMillis', 'notes', 'createdAt', 'updatedAt']) &&
                          isValidRecurringExpense(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(recId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(recId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidRecurringExpense(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amount', 'frequency', 'autoAdd', 'paused', 'nextDueMillis', 'notes', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(recId);
@@ -503,11 +503,11 @@ service cloud.firestore {
       match /settlements/{settlementId} {
         allow get: if isOwner(userId) && isValidId(settlementId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(settlementId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(settlementId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'openingBalance', 'carriedBalance', 'expectedAmount', 'actualReceived', 'differenceAmount', 'actorName', 'cancelled', 'settledAtMillis', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'openingBalance', 'carriedBalance', 'expectedAmount', 'actualReceived', 'differenceAmount', 'actorName', 'cancelled', 'settledAtMillis', 'notes', 'createdAt', 'updatedAt']) &&
                          isValidSettlement(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(settlementId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(settlementId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidSettlement(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['cancelled', 'notes', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(settlementId);
@@ -516,11 +516,11 @@ service cloud.firestore {
       match /deletedDebts/{debtId} {
         allow get: if isOwner(userId) && isValidId(debtId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(debtId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(debtId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'subscriberName', 'username', 'phone', 'remainingDebt', 'deletedAtMillis', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'subscriberName', 'username', 'phone', 'remainingDebt', 'deletedAtMillis', 'notes', 'createdAt', 'updatedAt']) &&
                          isValidDeletedDebt(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(debtId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(debtId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidDeletedDebt(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['remainingDebt', 'notes', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(debtId);
@@ -529,11 +529,11 @@ service cloud.firestore {
       match /inventoryItems/{itemId} {
         allow get: if isOwner(userId) && isValidId(itemId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(itemId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(itemId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'name', 'sku', 'unit', 'sellingPrice', 'unitCost', 'averageCost', 'quantity', 'damagedQuantity', 'faultyQuantity', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'name', 'sku', 'unit', 'sellingPrice', 'unitCost', 'averageCost', 'quantity', 'damagedQuantity', 'faultyQuantity', 'createdAt', 'updatedAt']) &&
                          isValidInventoryItem(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(itemId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(itemId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidInventoryItem(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'unit', 'sellingPrice', 'unitCost', 'averageCost', 'quantity', 'damagedQuantity', 'faultyQuantity', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(itemId);
@@ -542,11 +542,11 @@ service cloud.firestore {
       match /sales/{saleId} {
         allow get: if isOwner(userId) && isValidId(saleId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(saleId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(saleId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'customerType', 'customerName', 'paymentType', 'totalAmount', 'paidAmount', 'totalCost', 'profitAmount', 'itemsSummary', 'cancelled', 'soldAtMillis', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'customerType', 'customerName', 'paymentType', 'totalAmount', 'paidAmount', 'totalCost', 'profitAmount', 'itemsSummary', 'cancelled', 'soldAtMillis', 'subscriberId', 'notes', 'createdAt', 'updatedAt']) &&
                          isValidSaleRecord(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(saleId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(saleId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidSaleRecord(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'cancelled', 'notes', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(saleId);
@@ -555,11 +555,11 @@ service cloud.firestore {
       match /stockMovements/{moveId} {
         allow get: if isOwner(userId) && isValidId(moveId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(moveId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(moveId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'itemId', 'itemName', 'movementType', 'quantityDelta', 'unitCost', 'refundAmount', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'itemId', 'itemName', 'movementType', 'quantityDelta', 'unitCost', 'refundAmount', 'occurredAtMillis', 'notes', 'createdAt', 'updatedAt']) &&
                          isValidStockMovement(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(moveId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(moveId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidStockMovement(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(moveId);
@@ -568,11 +568,11 @@ service cloud.firestore {
       match /teamMembers/{memberId} {
         allow get: if isOwner(userId) && isValidId(memberId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(memberId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(memberId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'name', 'role', 'phone', 'active', 'balance', 'debt', 'points', 'cashLimit', 'debtLimit', 'restrictionsEnabled', 'canManageSubscribers', 'canRenew', 'canCollectDebt', 'canDeleteSubscriber', 'canViewReports', 'canSettleCashbox', 'salaryAmount', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'name', 'role', 'phone', 'active', 'balance', 'debt', 'points', 'cashLimit', 'debtLimit', 'restrictionsEnabled', 'canManageSubscribers', 'canRenew', 'canCollectDebt', 'canDeleteSubscriber', 'canViewReports', 'canSettleCashbox', 'salaryAmount', 'supervisorName', 'telegramHandle', 'createdAt', 'updatedAt']) &&
                          isValidTeamMember(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(memberId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(memberId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidTeamMember(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'phone', 'active', 'balance', 'debt', 'points', 'cashLimit', 'debtLimit', 'restrictionsEnabled', 'canManageSubscribers', 'canRenew', 'canCollectDebt', 'canDeleteSubscriber', 'canViewReports', 'canSettleCashbox', 'salaryAmount', 'supervisorName', 'telegramHandle', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(memberId);
@@ -581,11 +581,11 @@ service cloud.firestore {
       match /fieldTasks/{taskId} {
         allow get: if isOwner(userId) && isValidId(taskId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(taskId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(taskId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'title', 'taskType', 'priority', 'status', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'title', 'taskType', 'priority', 'status', 'description', 'subscriberId', 'subscriberName', 'assigneeId', 'assigneeName', 'createdAt', 'updatedAt']) &&
                          isValidFieldTask(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(taskId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(taskId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidFieldTask(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'taskType', 'priority', 'status', 'description', 'subscriberId', 'subscriberName', 'assigneeId', 'assigneeName', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(taskId);
@@ -594,11 +594,11 @@ service cloud.firestore {
       match /notifications/{notifId} {
         allow get: if isOwner(userId) && isValidId(notifId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(notifId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(notifId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'category', 'title', 'body', 'read', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'category', 'title', 'body', 'read', 'createdAt', 'updatedAt']) &&
                          isValidNotification(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(notifId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(notifId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidNotification(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(notifId);
@@ -607,11 +607,11 @@ service cloud.firestore {
       match /messageLogs/{msgId} {
         allow get: if isOwner(userId) && isValidId(msgId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(msgId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(msgId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'channel', 'recipientName', 'recipientPhone', 'templateName', 'previewText', 'status', 'sentAtMillis', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'channel', 'recipientName', 'recipientPhone', 'templateName', 'previewText', 'status', 'sentAtMillis', 'createdAt', 'updatedAt']) &&
                          isValidMessageLog(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(msgId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(msgId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidMessageLog(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(msgId);
@@ -620,11 +620,11 @@ service cloud.firestore {
       match /portalSettings/{settingId} {
         allow get: if isOwner(userId) && isValidId(settingId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(settingId) && hasValidTimestampsOnCreate() &&
+        allow create: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(settingId) && hasValidTimestampsOnCreate() &&
                          incoming().keys().hasAll(['userId', 'companyId', 'showSubscriptionStatus', 'showConnectionInfo', 'showUsageStats', 'showFinancialLedger', 'showDeviceWifiInfo', 'allowQrLogin', 'qrExpiryHours', 'autoScheduleEnabled', 'reminderDaysBefore', 'reminderHour', 'dndEnabled', 'createdAt', 'updatedAt']) &&
                          incoming().keys().hasOnly(['userId', 'companyId', 'showSubscriptionStatus', 'showConnectionInfo', 'showUsageStats', 'showFinancialLedger', 'showDeviceWifiInfo', 'allowQrLogin', 'qrExpiryHours', 'autoScheduleEnabled', 'reminderDaysBefore', 'reminderHour', 'dndEnabled', 'welcomeTemplate', 'renewalTemplate', 'expiryTemplate', 'debtTemplate', 'lastSubscriberLoginText', 'createdAt', 'updatedAt']) &&
                          isValidPortalSettings(incoming(), userId);
-        allow update: if isOwner(userId) && isValidId(settingId) && hasValidTimestampsOnUpdate() &&
+        allow update: if isOwner(userId) && belongsToUserCompany(userId, incoming().companyId) && isValidId(settingId) && hasValidTimestampsOnUpdate() &&
                          incoming().userId == existing().userId && isValidPortalSettings(incoming(), userId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['showSubscriptionStatus', 'showConnectionInfo', 'showUsageStats', 'showFinancialLedger', 'showDeviceWifiInfo', 'allowQrLogin', 'qrExpiryHours', 'autoScheduleEnabled', 'reminderDaysBefore', 'reminderHour', 'dndEnabled', 'welcomeTemplate', 'renewalTemplate', 'expiryTemplate', 'debtTemplate', 'lastSubscriberLoginText', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(settingId);
