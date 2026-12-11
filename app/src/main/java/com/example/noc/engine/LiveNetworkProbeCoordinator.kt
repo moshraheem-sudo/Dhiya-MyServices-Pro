@@ -118,14 +118,15 @@ class LiveNetworkProbeCoordinator(
     private fun suspectedOutcome(node: NocNode, gate: ProbeOutcome, now: Long): NodeProbeOutcome {
         val nextFailures = node.consecutiveFailures + 1
         val assessment = OutageAssessment.assess(gate.state, nextFailures, routeVerified())
-        // Phase 7B.4: authentication/protocol failures are NOT packet loss.
-        // Only reachability states (UNREACHABLE/TIMEOUT) synthesize loss=100;
-        // AUTH_FAILED/UNSUPPORTED keep the last measured loss (stale, MISSING_INTERIM)
-        // and are kept DEGRADED by the RCA consecutive-failure rule instead.
-        val isReachabilityFailure = gate.state == ConnectivityState.UNREACHABLE || gate.state == ConnectivityState.TIMEOUT
+        // Phase 7B.5: measured packet loss is never synthesized here. Gate outcomes
+        // (UNREACHABLE = inferred connectivity failure, TIMEOUT, AUTH_FAILED,
+        // UNSUPPORTED) keep the last MEASURED loss value, marked MISSING_INTERIM,
+        // with consecutiveFailures incremented; RCA keeps the node DEGRADED via the
+        // consecutive-failure rule. The distinct gate state remains in the summary
+        // and OutageAssessment.state.
         val updated = node.copy(
             state = NocNodeState.DEGRADED,
-            packetLossPct = if (isReachabilityFailure) 100.0 else node.packetLossPct,
+            packetLossPct = node.packetLossPct,
             freshness = if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN,
             telemetryQuality = TelemetryQuality.MISSING_INTERIM,
             consecutiveFailures = nextFailures
@@ -461,13 +462,14 @@ class LiveNetworkProbeCoordinator(
             rawReachable = !isOfflineNow && node.rawReachable,
             state = if (isOfflineNow) NocNodeState.OFFLINE else NocNodeState.DEGRADED,
             telemetryQuality = TelemetryQuality.MISSING_INTERIM,
-            packetLossPct = 100.0,
+            // Phase 7B.5: a probe timeout is not measured 100% loss; keep last measured.
+            packetLossPct = node.packetLossPct,
             freshness = if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN,
             consecutiveFailures = nextFailures
         )
         val pt = TelemetryPoint(
             timestampMillis = now, nodeId = node.id, rxMbps = updated.rxMbps, txMbps = updated.txMbps,
-            latencyMs = updated.latencyMs, packetLossPct = 100.0, signalDbm = updated.signalDbm,
+            latencyMs = updated.latencyMs, packetLossPct = updated.packetLossPct, signalDbm = updated.signalDbm,
             temperatureC = updated.temperatureC, quality = TelemetryQuality.MISSING_INTERIM,
             source = updated.telemetrySource, freshness = updated.freshness
         )

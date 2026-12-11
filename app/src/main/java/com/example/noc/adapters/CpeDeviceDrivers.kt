@@ -36,6 +36,8 @@ sealed class CpeReadOutcome {
     ) : CpeReadOutcome()
     data class AuthFailed(val reason: String) : CpeReadOutcome()
     data class Unreachable(val reason: String) : CpeReadOutcome()
+    /** Phase 7B.5: socket timeout is distinct from unreachable and from measured loss. */
+    data class TimedOut(val reason: String) : CpeReadOutcome()
     data class Unsupported(val reason: String) : CpeReadOutcome()
     data class Failed(val reason: String) : CpeReadOutcome()
 }
@@ -158,7 +160,10 @@ private fun sanitizeReason(raw: String, vararg secrets: String?): String {
 
 private fun parseRxDbm(body: String): Double? {
     val patterns = listOf(
-        Regex("(?i)(?:rxpwr|rxPower|rx_power|optical[^<]{0,40})\"?\\s*[:=<>]?\\s*(-?\\d{1,3}\\.\\d+)"),
+        // 7B.5 fix: [^0-9-] class forces the capture to start at the actual number
+        // (the previous [^<]{0,40} could backtrack into the digits, yielding 1.25 for -21.25).
+        Regex("(?i)(?:rxpwr|rxPower|rx_power)[^0-9-]{0,10}(-?\\d{1,3}\\.\\d+)"),
+        Regex("(?i)optical[^0-9-]{0,40}(-?\\d{1,3}\\.\\d+)\\s*dBm"),
         Regex("(-?\\d{1,3}\\.\\d+)\\s*(?:dBm)", RegexOption.IGNORE_CASE)
     )
     for (p in patterns) p.find(body)?.let { return it.groupValues[1].toDoubleOrNull() }
@@ -194,6 +199,8 @@ object CpeDeviceDrivers {
                 CpeCredentialFamily.TPLINK_ARCHER_TENDA -> TendaDriver.read(transport, host, port, secret)
                 CpeCredentialFamily.MIKROTIK_CPE -> MikroTikCpeDriver.read(transport, host, port, username, secret)
             }
+        } catch (e: java.net.SocketTimeoutException) {
+            CpeReadOutcome.TimedOut(sanitizeReason(e.message ?: "device did not answer in time", secret))
         } catch (e: java.io.IOException) {
             CpeReadOutcome.Unreachable(sanitizeReason(e.message ?: "connect failed", secret))
         } catch (e: Exception) {
@@ -205,14 +212,19 @@ object CpeDeviceDrivers {
 
 private object HuaweiOntDriver {
     suspend fun read(transport: DeviceTransport, host: String, port: Int, user: String, secret: String): CpeReadOutcome {
-        val s = CpeHttpSession(transport, host, port)
+        // Evidence (huawei_ont_service): devices are addressed https:// :443 as well as http:// :80.
+        val s = CpeHttpSession(transport, host, port, useTls = port == 443)
         // 1) Documented token pre-fetch (rand count / login page carries onttoken).
         val pre = s.request("GET", "/asp/GetRandCount.asp")
         if (pre.status !in 200..399) return CpeReadOutcome.Unreachable("Huawei pre-login HTTP ${pre.status}")
         val token = Regex("(?i)name=[\"']onttoken[\"'][^>]*value=[\"']([0-9a-fA-F]+)[\"']").find(pre.body)?.groupValues?.get(1)
+            ?: Regex("[0-9a-fA-F]{16,}").find(pre.body)?.groupValues?.get(0)
             ?: Regex("(?i)onttoken[^0-9a-fA-F]*([0-9a-fA-F]{8,})").find(pre.body)?.groupValues?.get(1).orEmpty()
+        // Evidence: login request carries Cookie body:Language:english:id=-1 plus the
+        // UserName=/&PassWord=/&x.X_HW_Token= form fields (huawei_ont_service strings).
+        s.putCookie("body:Language:english:id", "-1")
         // 2) Single login attempt with the explicitly selected credential.
-        val login = s.request("POST", "/login.cgi", s.form("UserName" to user, "PassWord" to secret, "onttoken" to token))
+        val login = s.request("POST", "/login.cgi", s.form("UserName" to user, "PassWord" to secret, "onttoken" to token, "x.X_HW_Token" to token))
         val sid = s.cookie("sid")
         val loginLooksFailed = login.status == 401 || login.body.contains("login", true) && sid == null && !login.body.contains("optic", true)
         if (sid == null && loginLooksFailed) {
@@ -223,9 +235,28 @@ private object HuaweiOntDriver {
         if (info.status == 401 || info.body.contains("/login", true) && parseRxDbm(info.body) == null) {
             return CpeReadOutcome.AuthFailed("Huawei ONT session not authenticated for opticinfo")
         }
-        val rx = parseRxDbm(info.body)
+        // Evidence parse sources: stOpticInfo("..","..","..","..","..") and stSendStatus("..").
+        // Arg semantics are not labeled in evidence, so args are surfaced neutrally;
+        // rxDbm is taken only from a dBm-suffixed arg or a plausible negative decimal arg.
+        val opticArgs = Regex("(?i)new stOpticInfo\\s*\\(\\s*\"([^\"]*)\"\\s*,\\s*\"([^\"]*)\"\\s*,\\s*\"([^\"]*)\"\\s*,\\s*\"([^\"]*)\"\\s*,\\s*\"([^\"]*)\"")
+            .find(info.body)?.let { m -> (1..5).map { m.groupValues[it] } }
+        val sendStatus = Regex("(?i)new stSendStatus\\s*\\(\\s*\"([^\"]*)\"").find(info.body)?.groupValues?.get(1)
+        val rxFromArgs = opticArgs?.let { args ->
+            // Prefer an explicit dBm-suffixed arg; otherwise a negative decimal in
+            // the plausible RX window (temperature/voltage args are positive).
+            args.firstNotNullOfOrNull { arg ->
+                Regex("(-?\\d{1,3}\\.\\d+)\\s*dBm", RegexOption.IGNORE_CASE).find(arg)?.groupValues?.get(1)?.toDoubleOrNull()
+            } ?: args.firstNotNullOfOrNull { arg ->
+                arg.trim().toDoubleOrNull()?.takeIf { it in -40.0..-1.0 }
+            }
+        }
+        val rx = parseRxDbm(info.body) ?: rxFromArgs
         return CpeReadOutcome.Success(
-            fields = mapOf("httpStatus" to info.status.toString()),
+            fields = buildMap {
+                put("httpStatus", info.status.toString())
+                opticArgs?.let { put("opticInfo", it.joinToString(" | ")) }
+                if (!sendStatus.isNullOrBlank()) put("sendStatus", sendStatus)
+            },
             rxDbm = rx,
             summary = rx?.let { "Huawei ONT RX ${it} dBm" } ?: "Huawei ONT opticinfo fetched (no RX value parsed)"
         )
@@ -234,7 +265,7 @@ private object HuaweiOntDriver {
 
 private object UbiquitiAirOsDriver {
     suspend fun read(transport: DeviceTransport, host: String, port: Int, user: String, secret: String): CpeReadOutcome {
-        val s = CpeHttpSession(transport, host, port)
+        val s = CpeHttpSession(transport, host, port, useTls = port == 443)
         val login = s.request("POST", "/login.cgi", s.form("username" to user, "password" to secret))
         val authed = s.cookie("SESSIONID") != null || s.cookie("ubnt_runtime") != null || login.status in 300..399
         if (!authed || login.body.contains("Invalid credentials", true)) {
@@ -244,8 +275,21 @@ private object UbiquitiAirOsDriver {
         if (st.status == 401) return CpeReadOutcome.AuthFailed("Ubiquiti session expired after login")
         val sig = parseSignalDbm(st.body)
         val ssid = Regex("(?i)\"ssid\"\\s*:\\s*\"([^\"]+)\"").find(st.body)?.groupValues?.get(1)
+        // Evidence-confirmed airOS status keys (ubnt_api strings): ccq / tx_ccq /
+        // fwVersion|firmwareVersion / uptime. Parsed defensively; absent keys are omitted.
+        fun jsonStr(key: String): String? =
+            Regex("(?i)\"$key\"\\s*:\\s*\"([^\"]+)\"").find(st.body)?.groupValues?.get(1)
+        fun jsonNum(key: String): String? =
+            Regex("(?i)\"$key\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)").find(st.body)?.groupValues?.get(1)
         return CpeReadOutcome.Success(
-            fields = buildMap { ssid?.let { put("ssid", it) }; put("httpStatus", st.status.toString()) },
+            fields = buildMap {
+                ssid?.let { put("ssid", it) }
+                put("httpStatus", st.status.toString())
+                jsonNum("ccq")?.let { put("ccq", it) }
+                jsonNum("tx_ccq")?.let { put("txCcq", it) }
+                (jsonStr("fwVersion") ?: jsonStr("firmwareVersion"))?.let { put("firmware", it) }
+                jsonNum("uptime")?.let { put("uptime", it) }
+            },
             signalDbm = sig,
             summary = sig?.let { "Ubiquiti signal ${it} dBm" } ?: "Ubiquiti airOS status fetched"
         )
@@ -254,7 +298,7 @@ private object UbiquitiAirOsDriver {
 
 private object TendaDriver {
     suspend fun read(transport: DeviceTransport, host: String, port: Int, secret: String): CpeReadOutcome {
-        val s = CpeHttpSession(transport, host, port)
+        val s = CpeHttpSession(transport, host, port, useTls = port == 443)
         s.request("GET", "/login.html")
         val login = s.request("POST", "/login/Auth", s.form("password" to secret))
         if (login.status == 401 || login.body.contains("\"errCode\":1", true) || login.body.contains("login failed", true)) {
@@ -262,10 +306,28 @@ private object TendaDriver {
         }
         val st = s.request("GET", "/goform/getStatus?random=${System.currentTimeMillis() % 100000}")
         if (st.status == 401) return CpeReadOutcome.AuthFailed("Tenda session not authenticated")
+        // Evidence (tenda_service): read-only /goform/getWifi?random=&modules=wifiBasicCfg
+        // exposes wifiSSID / wifiSSID_5G / wifiEn[_5G] / wifiSecurityMode[_5G].
+        // The Wi-Fi password fields (wifiPwd[_5G]) present in that payload are
+        // deliberately NEVER parsed or surfaced by this read-only driver.
+        val wifi = runCatching {
+            s.request("GET", "/goform/getWifi?random=${System.currentTimeMillis() % 100000}&modules=wifiBasicCfg")
+        }.getOrNull()
+        fun wifiStr(key: String): String? =
+            wifi?.let { Regex("(?i)\"$key\"\\s*:\\s*\"([^\"]*)\"").find(it.body)?.groupValues?.get(1) }
         val sig = parseSignalDbm(st.body)
         val ssid = Regex("(?i)\"(?:ssid|wifiSSID)\"\\s*:\\s*\"([^\"]+)\"").find(st.body)?.groupValues?.get(1)
+            ?: wifiStr("wifiSSID")
         return CpeReadOutcome.Success(
-            fields = buildMap { ssid?.let { put("ssid", it) }; put("httpStatus", st.status.toString()) },
+            fields = buildMap {
+                ssid?.let { put("ssid", it) }
+                put("httpStatus", st.status.toString())
+                wifiStr("wifiSSID_5G")?.takeIf { it.isNotBlank() }?.let { put("ssid5g", it) }
+                wifiStr("wifiEn")?.let { put("wifiEnabled", it) }
+                wifiStr("wifiEn_5G")?.let { put("wifiEnabled5g", it) }
+                wifiStr("wifiSecurityMode")?.let { put("security", it) }
+                wifiStr("wifiSecurityMode_5G")?.let { put("security5g", it) }
+            },
             signalDbm = sig,
             summary = sig?.let { "Tenda signal ${it} dBm" } ?: "Tenda status fetched"
         )
@@ -274,7 +336,7 @@ private object TendaDriver {
 
 private object TpLinkLegacyDriver {
     suspend fun read(transport: DeviceTransport, host: String, port: Int, user: String, secret: String): CpeReadOutcome {
-        val s = CpeHttpSession(transport, host, port)
+        val s = CpeHttpSession(transport, host, port, useTls = port == 443)
         val login = s.request("POST", "/userRpm/LoginRpm.htm", s.form("Username" to user, "Password" to secret, "Save" to "Login"))
         val stok = s.cookie("tpSocialIcon") ?: s.cookie("Cookie") ?: login.headers["set-cookie"]
         val st = s.request("GET", "/userRpm/StatusRpm.htm")
@@ -308,7 +370,12 @@ private object MikroTikCpeDriver {
             )
             is CompanyApiOutcome.Unauthorized -> CpeReadOutcome.AuthFailed("MikroTik API authentication failed")
             is CompanyApiOutcome.Unconfigured -> CpeReadOutcome.Unsupported(sanitizeReason(out.reason, secret))
-            is CompanyApiOutcome.TransportFailure -> CpeReadOutcome.Unreachable(sanitizeReason(out.cause, secret))
+            is CompanyApiOutcome.TransportFailure ->
+                if (out.cause.contains("timed out", true) || out.cause.contains("timeout", true)) {
+                    CpeReadOutcome.TimedOut(sanitizeReason(out.cause, secret))
+                } else {
+                    CpeReadOutcome.Unreachable(sanitizeReason(out.cause, secret))
+                }
             else -> CpeReadOutcome.Failed("MikroTik API read failed (${out.javaClass.simpleName})")
         }
     }
@@ -317,7 +384,7 @@ private object MikroTikCpeDriver {
 /** ZTE ONT read-only optical fetch (documented session flow), used when vendor preference is ZTE. */
 object ZteOntDriver {
     suspend fun readOptical(transport: DeviceTransport, host: String, port: Int, user: String, secret: String): CpeReadOutcome {
-        val s = CpeHttpSession(transport, host, port)
+        val s = CpeHttpSession(transport, host, port, useTls = port == 443)
         val start = s.request("GET", "/start.ghtml")
         if (start.status !in 200..399) return CpeReadOutcome.Unreachable("ZTE start page HTTP ${start.status}")
         val token = Regex("(?i)name=[\"']sessionid[\"'][^>]*value=[\"']([^\"']+)[\"']").find(start.body)?.groupValues?.get(1)

@@ -104,6 +104,7 @@ fun SubscriberDetailContent(
     var showCoordsDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showNocBindDialog by remember { mutableStateOf(false) }
+    var showCpeFetchDialog by remember { mutableStateOf(false) }
 
     val nocBinding = remember(state.noc.subscriberBindings, subscriber.id) {
         state.noc.subscriberBindings.firstOrNull { it.subscriberId == subscriber.id }
@@ -134,6 +135,10 @@ fun SubscriberDetailContent(
     }
     val assoc = remember(state.noc.subscriberAssociations, subscriber.id) {
         state.noc.subscriberAssociations.firstOrNull { it.subscriberId == subscriber.id }
+    }
+    // Phase 7B.5: linked CPE device record for the explicit read-only fetch.
+    val linkedDevice = remember(state.networkDevices, subscriber.id) {
+        state.networkDevices.firstOrNull { it.subscriberId == subscriber.id }
     }
     val nodeHistory = remember(state.noc.telemetryHistory, boundNode) {
         val nid = boundNode?.id ?: return@remember emptyList()
@@ -215,6 +220,14 @@ fun SubscriberDetailContent(
                 tr("الجهاز والسكتر", "CPE / Sector"),
                 "${assoc?.cpeDeviceName ?: subscriber.deviceModel ?: "—"} · ${boundSector?.name ?: subscriber.sector ?: "—"}"
             )
+            if (linkedDevice != null && (state.rolePermissions.canManageNocTopology || state.rolePermissions.canManageCompanySettings)) {
+                Spacer(modifier = Modifier.height(6.dp))
+                CompactOutlinedButton(
+                    text = tr("جلب معلومات جهاز المشترك (قراءة فقط)", "Fetch subscriber CPE info (read-only)"),
+                    onClick = { showCpeFetchDialog = true },
+                    modifier = Modifier.fillMaxWidth().testTag("cpe_fetch_subscriber_btn")
+                )
+            }
             DetailRow(
                 tr("الاستهلاك", "Traffic"),
                 if (nocSession != null) {
@@ -637,6 +650,22 @@ fun SubscriberDetailContent(
             },
             dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text(tr("إلغاء", "Cancel")) } }
         )
+    }
+
+    if (showCpeFetchDialog) {
+        linkedDevice?.let { dev ->
+            CpeFetchDialog(
+                state = state,
+                companyId = dev.companyId,
+                label = dev.name,
+                host = dev.ipAddress,
+                vendorLabel = dev.vendor,
+                modelLabel = dev.model,
+                onFetch = { profileId, approved -> viewModel.nocFetchCpeForDevice(dev.id, profileId, approved) },
+                onClearResult = { viewModel.nocClearCpeFetch() },
+                onDismiss = { showCpeFetchDialog = false }
+            )
+        }
     }
 
     if (showNocBindDialog) {

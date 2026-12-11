@@ -120,6 +120,7 @@ fun NocScreen(
     var showLinkDialog by remember { mutableStateOf(false) }
     var editingNode by remember { mutableStateOf<NocNode?>(null) }
     var showNodeDialog by remember { mutableStateOf(false) }
+    var cpeFetchNode by remember { mutableStateOf<NocNode?>(null) }
     var ticketOutage by remember { mutableStateOf<NocOutage?>(null) }
     var showSafeDiag by remember { mutableStateOf(false) }
 
@@ -596,6 +597,8 @@ fun NocScreen(
                                 onProbeNode = { if (state.rolePermissions.canRunNetworkProbes) viewModel.nocProbeNodeLan(it) },
                                 onEditNode = { if (state.rolePermissions.canManageNocTopology) { editingNode = it; showNodeDialog = true } },
                                 onToggleOutage = { if (state.rolePermissions.canManageNocTopology) viewModel.nocToggleNodeOutage(it.id) },
+                                onFetchCpe = { cpeFetchNode = it },
+                                cpeFetchEnabled = state.rolePermissions.canManageNocTopology || state.rolePermissions.canManageCompanySettings,
                                 snapshot = noc,
                                 companyName = state.activeCompany?.name ?: ""
                             )
@@ -654,6 +657,19 @@ fun NocScreen(
         AddEditDirectionalLinkDialog(companyId = companyId, sites = noc.sites, nodes = noc.nodes, initial = editingLink, onDismiss = { showLinkDialog = false }) {
             viewModel.nocSaveDirectionalLink(it); showLinkDialog = false
         }
+    }
+    cpeFetchNode?.let { node ->
+        CpeFetchDialog(
+            state = state,
+            companyId = node.companyId,
+            label = node.name,
+            host = node.ipAddress,
+            vendorLabel = node.vendor,
+            modelLabel = node.firmwareVersion,
+            onFetch = { profileId, approved -> viewModel.nocFetchCpeForNode(node.id, profileId, approved) },
+            onClearResult = { viewModel.nocClearCpeFetch() },
+            onDismiss = { cpeFetchNode = null }
+        )
     }
     if (showNodeDialog) {
         AddEditNocNodeDialog(companyId = companyId, sites = noc.sites, sectors = noc.sectors, existingNodes = noc.nodes, erpDevices = state.networkDevices, initial = editingNode, onDismiss = { showNodeDialog = false }) {

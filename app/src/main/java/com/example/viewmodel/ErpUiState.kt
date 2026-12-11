@@ -170,7 +170,9 @@ data class MainErpUiState(
     val errorMessage: String? = null,
     val probeResults: Map<String, String> = emptyMap(),
     val probingDeviceId: String? = null,
-    val noc: NocSnapshot = NocSnapshot()
+    val noc: NocSnapshot = NocSnapshot(),
+    /** Phase 7B.5: result of the explicit one-shot CPE/ONT device-info fetch (never contains secrets). */
+    val cpeFetch: com.example.noc.engine.CpeFetchResult = com.example.noc.engine.CpeFetchResult()
 ) {
     fun buildAiCompanyContext(): String {
         val compName = if (prefs.allCompaniesCombined) {

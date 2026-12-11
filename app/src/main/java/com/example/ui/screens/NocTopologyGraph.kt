@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.NetworkPing
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Icon
@@ -101,7 +102,9 @@ fun NocInteractiveTopologyGraph(
     onEditNode: (NocNode) -> Unit,
     onToggleOutage: (NocNode) -> Unit,
     snapshot: NocSnapshot? = null,
-    companyName: String = ""
+    companyName: String = "",
+    onFetchCpe: (NocNode) -> Unit = {},
+    cpeFetchEnabled: Boolean = false
 ) {
     var zoom by remember { mutableFloatStateOf(1f) }
     var selectedNodeId by remember { mutableStateOf<String?>(null) }
@@ -397,6 +400,14 @@ fun NocInteractiveTopologyGraph(
                         icon = Icons.Filled.NetworkPing,
                         onClick = { onProbeNode(activeNode) }
                     )
+                    if (cpeFetchEnabled) {
+                        CompactOutlinedButton(
+                            text = tr("جلب معلومات CPE", "Fetch CPE Info"),
+                            icon = Icons.Filled.Router,
+                            onClick = { onFetchCpe(activeNode) },
+                            modifier = Modifier.testTag("cpe_fetch_node_btn")
+                        )
+                    }
                     CompactOutlinedButton(
                         text = tr("تعديل التبعية والبيانات", "Edit Node & Parent"),
                         icon = Icons.Filled.Edit,

@@ -1258,6 +1258,35 @@ class MainErpViewModel(
     fun nocReorderCpeCredentialProfiles(family: com.example.noc.model.CpeCredentialFamily, orderedIds: List<String>) = viewModelScope.launch {
         persistentNocRepo?.reorderCpeCredentialProfiles(activeCompanyIdForNoc(), family, orderedIds)
     }
+    // Phase 7B.5: explicit, approved, one-shot CPE/ONT info fetch.
+    // Routing: Devices/SubscriberDetail (NetworkDevice) and Tower Monitoring (NocNode)
+    // both funnel into CpeDeviceInfoService -> credential resolver -> CpeDeviceDrivers
+    // over the shared RoutingDeviceTransport (relay disabled = fail-closed).
+    fun nocFetchCpeForDevice(deviceId: String, profileId: String, approved: Boolean) {
+        val device = _uiState.value.networkDevices.firstOrNull { it.id == deviceId } ?: return
+        runCpeFetch(
+            com.example.noc.engine.CpeFetchTarget(device.companyId, device.name, device.ipAddress, device.vendor, device.model),
+            profileId, approved
+        )
+    }
+    fun nocFetchCpeForNode(nodeId: String, profileId: String, approved: Boolean) {
+        val node = _uiState.value.noc.nodes.firstOrNull { it.id == nodeId } ?: return
+        runCpeFetch(
+            com.example.noc.engine.CpeFetchTarget(node.companyId, node.name, node.ipAddress, node.vendor, node.firmwareVersion),
+            profileId, approved
+        )
+    }
+    private fun runCpeFetch(target: com.example.noc.engine.CpeFetchTarget, profileId: String, approved: Boolean) {
+        val repo = persistentNocRepo ?: return
+        _uiState.update {
+            it.copy(cpeFetch = com.example.noc.engine.CpeFetchResult(status = com.example.noc.engine.CpeFetchStatus.RUNNING, deviceLabel = target.label, hostLine = target.host))
+        }
+        viewModelScope.launch {
+            val result = com.example.noc.engine.CpeDeviceInfoService.fetch(repo, routingTransport, target, activeCompanyIdForNoc(), profileId, approved)
+            _uiState.update { it.copy(cpeFetch = result) }
+        }
+    }
+    fun nocClearCpeFetch() = _uiState.update { it.copy(cpeFetch = com.example.noc.engine.CpeFetchResult()) }
     fun clearSavedAccountOverrides() = viewModelScope.launch {
         prefsRepo.clearSavedAccountOverrides()
         notifySuccess("تم مسح الحسابات المحفوظة والتفضيلات المحلية")

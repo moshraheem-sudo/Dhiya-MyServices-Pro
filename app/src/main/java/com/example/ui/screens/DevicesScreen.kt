@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.NetworkPing
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Router
@@ -104,6 +105,7 @@ fun DevicesScreen(
     var editingDevice by remember { mutableStateOf<NetworkDevice?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var vpnDevice by remember { mutableStateOf<NetworkDevice?>(null) }
+    var cpeFetchDevice by remember { mutableStateOf<NetworkDevice?>(null) }
     var vpnBannerDismissed by remember { mutableStateOf(false) }
     var manualVpnBannerOverride by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
@@ -436,6 +438,11 @@ fun DevicesScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                        if (state.rolePermissions.canManageNocTopology || state.rolePermissions.canManageCompanySettings) {
+                            IconButton(onClick = { cpeFetchDevice = dev }, modifier = Modifier.size(34.dp).testTag("cpe_fetch_btn_${dev.id}")) {
+                                Icon(Icons.Filled.Router, contentDescription = tr("جلب معلومات الجهاز CPE", "Fetch CPE device info"), tint = CyanPrimary, modifier = Modifier.size(18.dp))
+                            }
+                        }
                         IconButton(onClick = { vpnDevice = dev }, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Filled.VpnLock, contentDescription = tr("إعدادات الوصول و VPN", "Access & VPN"), tint = CyanPrimary, modifier = Modifier.size(18.dp))
                         }
@@ -453,6 +460,21 @@ fun DevicesScreen(
 
     if (showAddDialog) {
         AddEditNetworkDeviceDialog(editingDevice, state, viewModel) { showAddDialog = false }
+    }
+
+    cpeFetchDevice?.let { dev ->
+        CpeFetchDialog(
+            state = state,
+            companyId = dev.companyId,
+            label = dev.name,
+            host = dev.ipAddress,
+            vendorLabel = dev.vendor,
+            modelLabel = dev.model,
+            onFetch = { profileId, approved -> viewModel.nocFetchCpeForDevice(dev.id, profileId, approved) },
+            onClearResult = { viewModel.nocClearCpeFetch() },
+            onDismiss = { cpeFetchDevice = null },
+            onOpenCpeCredentials = { cpeFetchDevice = null; onOpenCpeCredentials() }
+        )
     }
 
     if (showThresholdsInfo) {
