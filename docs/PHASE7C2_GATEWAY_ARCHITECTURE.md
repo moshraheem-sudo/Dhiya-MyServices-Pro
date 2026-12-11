@@ -1,0 +1,270 @@
+# Phase 7C.2-A — Independent Gateway Architecture Audit
+
+Date: 2026-12-12 · Base: `09c459b` (7D.4) · Type: **documentation/audit only**
+(no gateway implemented, no APK rebuilt, no production access).
+
+Inspected: `relay-server` (`Main.kt`, `BrokerCore.kt`, `RelayBroker.kt`,
+`WsSession.kt`, `LabDevices.kt`, `BrokerE2ETest.kt` — 21 tests) and the app
+side (`noc/transport/DeviceTransport.kt` incl. `RoutingDeviceTransport`,
+`noc/transport/RelayAndSsh.kt` incl. `HttpRelayDeviceTransport`,
+`WsRelayDeviceTransport`, `ConfigurableRelayTransport`,
+`RelayConnectionTracker`, `ReadOnlyCommandPolicy`;
+`noc/security/KeystoreCredentialVault.kt`; `MainErpViewModel` relay wiring;
+`AppPreferences` relay-token storage; `network_security_config.xml`).
+
+## 1. Current architecture (as built, Phase 7C.1)
+
+```text
+┌──────────────────────────── Android app ────────────────────────────┐
+│ RoutingDeviceTransport                                               │
+│   ├─ on-LAN private IPs ──► DirectDeviceTransport (raw sockets)      │
+│   └─ remote ──► ConfigurableRelayTransport                           │
+│        ├─ HttpRelayDeviceTransport  (Bearer JSON pipe, per-op POST)  │
+│        └─ WsRelayDeviceTransport    (short-lived WS per op/socket)   │
+│ RelayConnectionTracker + heartbeat loop (VM): 30s, backoff ≤300s     │
+└──────────────┬───────────────────────────────┬──────────────────────┘
+        HTTPS/HTTP pipe (8765)          WSS/WS mux (8766, raw socket)
+┌──────────────▼───────────────────────────────▼──────────────────────┐
+│ :relay-server broker (pure JDK+Kotlin, zero deps)                    │
+│ GatewayStore (in-memory) · ChannelRegistry · TcpChannel threads      │
+│ AuditLog (sanitized) · /admin/* · /pipe/* · /health                  │
+└──────────────┬───────────────────────────────────────────────────────┘
+        broker dials devices ITSELF (TCP / UDP / HTTP-GET)
+┌──────────────▼─────────────── lab devices (LAN/VPN) ─────────────────┐
+```
+
+**Critical fact:** today there is *no independent gateway process*. The
+broker itself dials device hosts. "Gateway" in 7C.1 means an enrolled
+broker-side identity (token record + per-company allowlist,
+`GatewayStore` in `BrokerCore.kt`). An independent gateway runtime means
+a new site-local process that dials *outbound* to the broker and dials
+devices locally — none of that exists yet.
+
+### Enrollment & token lifecycle (today)
+1. Operator calls `POST /admin/enroll` (admin Bearer token, constant-time
+   compared) with `{companyId, label, devices[{host,port,proto}]}` (≤64).
+2. Broker mints a 32-byte token, stores only its **SHA-256 hex**, returns
+   plaintext **once**. TTL default 24h (`--token-ttl-hours`); heartbeat
+   does **not** extend it; expiry is a hard reject.
+3. Token is pasted into the app's relay settings; stored only as
+   Keystore AES-256-GCM ciphertext (`relayTokenCipher`, DataStore);
+   plaintext is memory-only (`RelayEndpointConfig.token`).
+4. `POST /admin/revoke` removes the record and closes all its channels
+   immediately. Restarting the broker loses all enrollments (in-memory).
+
+## 2. Existing capabilities inventory
+
+| Area | Capability | Evidence |
+|---|---|---|
+| HTTP pipe | `open/write/read/close/ping/udp/http/heartbeat`, Bearer-authenticated, per-op POST, base64 payloads, ≤256KiB msgs | `RelayBroker.handlePipe`, `HttpRelayDeviceTransport` |
+| WS mux | ops `ping/udp/open/write/close` (+`opened/data/closed` frames), RFC6455 raw-socket server, masked-frame enforcement, oversize close 1009, early-byte FIFO (banner-safe) | `WsSession.kt`, `WsBroker82` |
+| HTTP proxy op | **GET-only forced**, header/CRLF sanitization, `isSafePath` (single-slash, no spaces/controls), capped response (1MiB dechunked), device-auth status pass-through | `RelayBroker.httpGetOnce/parseHttpResponse` |
+| Device authorization | Per-window allowlist `host:port:proto` checked **before** any connect; exact port+proto, case-insensitive host; denial audited (`403 not-allowlisted`) | `GatewayStore.isAuthorized` |
+| Company isolation | Token → single `companyId`; channels scoped by `gatewayId` (`registry.get` rejects cross-gateway channels); cross-company test exists | `BrokerE2ETest.companyIsolationBetweenGateways` |
+| Channel limits | ≤16 channels/gateway (429), 1MiB/channel buffer w/ reader backpressure, 120s idle reap, EOF reap, per-gateway close-all on revoke | `ChannelRegistry`, `TcpChannel` |
+| Health/status | `/health`, `/admin/status` (per-gateway status/channels/devices), heartbeat ≤90s stale window → `STALE`, `DISCONNECTED` when never seen | `GatewayRecord.statusAt` |
+| Audit | Sanitized lines only (gw short-id, company, action, target, result); secrets/payloads structurally excluded; optional file sink | `AuditLog` |
+| TLS (broker) | Optional PKCS12 for **both** listeners (HTTPS + WSS); plain HTTP default w/ startup warning; `--insecure-lab-tls-to-devices` lab-only trust-all device TLS | `Main.kt`, `RelayBroker.start` |
+| App transport | `RoutingDeviceTransport` (on-LAN direct vs relay), hot-swappable `ConfigurableRelayTransport` (disabled ⇒ fail-closed `DISABLED`), HTTP-pipe channel lifecycle + WS `openSocket` streaming (`WsRelaySocket`), cancellation-safe | `DeviceTransport.kt`, `RelayAndSsh.kt` |
+| App heartbeat | 30s loop, exponential backoff 10s→300s, `RelayConnectionTracker` (sticky UNAUTHORIZED, age-based STALE, surfaces `expiresAtMs`), total-function failure handling (malformed URLs fail soft) | `MainErpViewModel`, `RelayConnectionTracker` |
+| App cleartext policy | Cleartext permitted **only** for `127.0.0.1`/`localhost`; everything else HTTPS | `network_security_config.xml` |
+| App-side read-only | Drivers issue reads only; SSH `ReadOnlyCommandPolicy` allowlist (print/get/monitor/show); `ManagementAccessGuard.validateReadOnlyTarget`; device-address policy (private/loopback or TLS/tunnel) | `RelayAndSsh.kt`, `NocDeviceAdapters.kt` |
+| Credential custody (app) | Device secrets: AndroidKeyStore AES-256-GCM vault. Relay token: Keystore ciphertext in DataStore | `KeystoreCredentialVault.kt`, `AppPreferences.kt` |
+| Tests | Broker E2E 21 (enroll/admin auth/pipe auth/TCP lifecycle/allowlist/company isolation/revoke/device admin/429/HTTP proxy+auth/unsafe path/UDP/404s/stale/expiry/audit-no-secrets/EOF/WS ping+streaming/WS bad-token/banner ordering); app-side transport/tracker tests (`NocPhase7C1Test` et al.) | `BrokerE2ETest.kt` |
+
+## 3. Missing independent-gateway runtime components
+
+Everything below is **absent today**; the broker-dials-devices topology
+must not be mistaken for a gateway.
+
+1. **Gateway process itself** — no gateway binary/module, no site-local
+   runtime, no packaging/deployment story. (:relay-server is the broker
+   only.)
+2. **Gateway→broker outbound channel** — broker accepts inbound from the
+   app only. A gateway behind NAT/unroutable LAN needs a dial-out
+   persistent connection (WSS preferred) to the broker, with the broker
+   treating the gateway as a relay endpoint for `open/write/close/udp/http`
+   ops. No such reverse channel, session resume, or relay-of-relay
+   routing exists.
+3. **Gateway enrollment client** — enrollment is an admin API call +
+   manual token paste into the *app*. A gateway needs its own
+   provisioning flow: bootstrap credential → long-lived gateway identity
+   (token or certificate), stored with OS-appropriate custody, rotation
+   and expiry handling. No client, no rotation (24h TTL expiry today
+   means manual re-enroll).
+4. **Config distribution** — allowlists live only in broker memory.
+   A gateway needs versioned, integrity-protected config sync (device
+   allowlist per company/site), local caching, and **fail-closed**
+   behavior when config is stale/absent. Nothing is pushed or pulled.
+5. **Edge device dialing** — trivially reusable (sockets/UDP/HTTP-GET
+   code exists broker-side) but must move behind the gateway link with
+   identical limits (16 channels, 256KiB msgs, timeouts) and identical
+   semantics (banner/early-bytes FIFO, EOF events).
+6. **Edge credential custody** — device passwords for SSH/RouterOS/SNMPv3
+   currently live app-side (Keystore vault). If the gateway terminates
+   device protocols, it needs its own vault (file perms/TPM/OS keychain)
+   and must never log secrets (broker `AuditLog` discipline is the model).
+7. **Site dimension** — isolation today is per-`companyId` + flat
+   `host:port:proto` list. No site concept, no CIDR/subnet rules, host
+   matching is string-based (DNS names allowed → rebinding risk at the
+   edge; production should pin resolved IPs or require IP-literal
+   allowlists).
+8. **Durability/HA** — enrollment + allowlists are in-memory (restart =
+   re-enroll everything); single broker instance; audit appends to
+   stdout/file with no rotation/retention/shipping.
+9. **Observability** — `/admin/status` is basic; no metrics, no alerting
+   on 401/403 spikes or heartbeat staleness, no per-gateway rate limits
+   beyond channel caps.
+10. **App↔broker transport hardening for production** — no certificate
+    pinning, no mTLS (`needClientAuth=false`), HTTP fallback path is
+    stateless per-op (fine) but WS sessions are ephemeral per socket with
+    **no reconnect/resume** (`WsRelaySocket` dies with its socket;
+    channels close on WS session end).
+
+## 4. Gateway→broker authenticated outbound requirements
+
+- **Transport:** persistent `wss://` (TLS 1.2+) dial-out from gateway to
+  broker; HTTP long-poll only as lab fallback. Reuse the existing op
+  vocabulary (`open/write/close/udp/http`, `ping`, `heartbeat`) so app
+  and broker contracts stay unchanged — the gateway becomes a transparent
+  relay endpoint, not a new protocol.
+- **Auth:** per-gateway Bearer token (256-bit, SHA-256 at rest server-side
+  — reuse `GatewayStore`) for phase 1; mTLS client certificates as the
+  production target (broker already builds `SSLContext`s; gateway client
+  certs need `needClientAuth` + trust manager on both listeners).
+  Admin token stays separate and off the gateway path entirely.
+- **Heartbeat:** gateway heartbeat ≤30s (broker stale threshold 90s
+  leaves ≥2 missed beats of slack); app-side tracker already mirrors
+  this cadence. Heartbeat must **not** extend token TTL (current
+  semantics — keep).
+- **Reconnect:** exponential backoff mirroring the app loop
+  (10s × 2ⁿ, cap 300s, jitter); on reconnect, gateway re-announces
+  identity + config version; broker closes orphaned channels from the
+  dead session (WS behavior today: `myChannels` cleanup) — never replay
+  payloads across sessions.
+- **Expiry/revocation:** the gateway must fail closed on `401`/expiry
+  (stop dialing devices), surface `expiresAtMs` to its operator log, and
+  require re-enrollment out-of-band. No silent token renewal, no retry
+  storms with dead tokens (broker audits every denied attempt).
+- **Limits parity:** identical caps at the edge (channels/gateway,
+  message size, idle reap, connect/UDP timeouts) — the edge must not
+  become the unbounded path.
+
+## 5. Company/site isolation & device authorization requirements
+
+Existing (keep): gateway↔company 1:1 binding; allowlist checked before
+connect; channels scoped by gateway id; admin-only enrollment/revocation
+with audit; ≤64 devices per enrollment.
+
+Required for a gateway runtime:
+- Site scoping: allowlist entries grouped by site (gateway serves one
+  site by default); config carries `{companyId, siteId, version,
+  devices[]}` signed/versioned; gateway rejects config whose company
+  ≠ its enrolled company or whose version regresses.
+- Host resolution policy: prefer IP-literal allowlists for production;
+  if DNS names are allowed, resolve-and-pin at connect time and re-check
+  the pinned IP against private-range policy (`DeviceAddressPolicy`).
+- Deny-by-default at the edge: no cached-allowlist → no dialing;
+  allowlist older than a defined maximum age → no dialing (fail closed),
+  with the age surfaced in gateway status.
+
+## 6. Protocol-level read-only enforcement
+
+Honest current state (unchanged since 7C.1):
+- **Broker-enforced:** HTTP op is GET-only with path/header safety;
+  everything else over raw TCP/WS channels is opaque bytes.
+- **App-enforced:** drivers issue reads only; SSH allowlist policy;
+  management-target guard. A holder of a valid gateway token could send
+  writes over a raw channel — the broker cannot see them.
+
+Requirements for the gateway phase (pick per protocol, defense in depth):
+1. **Device-side read-only credentials** (strongest, preferred wherever
+   supported: RouterOS groups, SNMP read-only communities/v3 users,
+   SSH forced commands).
+2. **Edge mediation** for write-capable protocols that must stay
+   app-driven: RouterOS binary/REST command filtering, SSH command
+   allowlist (reuse `ReadOnlyCommandPolicy` rules at the edge), SNMP
+   GET/GETNEXT-only enforcement. UDP/SNMP is naturally request/response;
+   the edge can enforce PDU-type gating cheaply.
+3. **Network segmentation** as backstop: gateway host reaches only
+   management planes of allowlisted devices.
+4. Audit every denied write attempt at the edge with the same sanitized
+   discipline as the broker.
+
+## 7. TLS, reconnect, heartbeat, revocation — requirements
+
+- **TLS:** production = HTTPS/WSS with a real certificate on both broker
+  listeners (`--tls-p12` exists today); app cleartext stays loopback-only
+  (policy file already enforces) so production endpoints *must* be
+  https/wss in app settings. Gateway dial-out: server-cert verification
+  mandatory (never the lab trust-all flag outside labs); mTLS as target
+  state; documented cert-rotation procedure (restart-free reload or
+  scheduled restart window).
+- **Heartbeat:** app↔broker loop exists (30s, STALE at 90s,
+  DISCONNECTED/UNAUTHORIZED sticky states). Gateway↔broker needs the
+  same contract + broker-side `/admin/status` visibility per gateway.
+- **Reconnect:** app HTTP pipe is stateless per op (self-healing);
+  WS channels are session-bound (die on disconnect — feature, not bug:
+  no zombie streams). Gateway link reconnect must re-authenticate,
+  resync config version, and start with zero channels.
+- **Revocation:** broker revoke is immediate and closes channels
+  (proven by test). Gateway must additionally honor broker-side
+  revocation on its next heartbeat/handshake (401 → fail closed, below).
+
+## 8. Required laboratory integration tests (gateway phase)
+
+Existing 21 broker E2E tests + app transport tests stay as the base.
+New lab tests required before any non-lab claim:
+
+1. Gateway dial-out with **no inbound path** to the gateway (broker and
+   gateway on different interfaces/VLANs; devices only gateway-reachable).
+2. Full op parity through gateway vs broker-direct: TCP echo, banner
+   early-bytes ordering, EOF, UDP echo (SNMP-shaped), HTTP GET + auth +
+   body, unsafe-path rejection — same `LabDevices` fixtures.
+3. Allowlist denied at the **edge** when broker config is removed/stale;
+   stale-config fail-closed after defined max age.
+4. Token expiry mid-session; revoked token mid-stream (channels closed,
+   gateway stops dialing, no retry storm).
+5. Heartbeat loss → STALE transitions at gateway and broker; reconnect
+   with backoff cap; zero channels after reconnect.
+6. Two gateways / two companies on one broker: cross-company isolation
+   through the gateway path (allowlist + channel scoping).
+7. Channel-limit (429) and oversize-message (413/1009) enforcement at
+   the edge identical to broker-direct.
+8. Read-only mediation: RouterOS `set`/SSH write command attempted over
+   the gateway → denied + audited; SNMP SET → denied.
+9. TLS lab PKCS12 handshake (https+wss) and wrong/untrusted cert
+   rejection; plain-HTTP listener unreachable from gateway config.
+10. Audit-sink assertion extended: gateway-path audit lines contain no
+    tokens/passwords/payloads.
+11. App end-to-end (Robolectric/instrumented-lab): supervisor sweep over
+    gateway transport produces identical probe outcomes vs direct.
+
+## 9. Implementation sequence (future phases; not started)
+
+| Step | Deliverable | Exit criteria |
+|---|---|---|
+| 7C.2-B | Gateway skeleton: dial-out WSS client to broker, enrollment-by-token, heartbeat, config pull+cache (in-memory), op relay to *lab fixtures only* | Tests 1–2, 4–5 above green; broker/app contracts unchanged |
+| 7C.2-C | Edge device dialing parity (TCP/UDP/HTTP) + limits + audit parity | Tests 2–3, 6–7, 10 green; 21 broker E2E still green |
+| 7C.2-D | Hardening: mTLS lab mode, IP-pinned allowlists, read-only mediation (SSH/RouterOS/SNMP), fail-closed stale config | Tests 3, 6, 8, 9 green |
+| 7C.2-E | Durability: persisted enrollment/allowlist store, audit rotation/shipping hooks, re-enroll runbook | Broker restart preserves enrollments; runbook documented |
+| Gate | Production readiness | Owner gateway host + partner authorization + real TLS cert/domain (external blockers, unchanged) |
+
+## 10. Acceptance criteria (for the gateway phases)
+
+1. App connects only via existing contracts; zero app changes required
+   beyond endpoint config (or any change is additive/backward-compatible).
+2. Gateway has no inbound listeners required; all device dialing is
+   allowlist-bound and company/site-scoped; foreign config rejected.
+3. Token expiry and revocation fail closed at both broker and gateway
+   within one heartbeat cycle; no payload replay after reconnect.
+4. Read-only posture is enforced at ≥1 layer below the app (device
+   credentials and/or edge mediation) for every write-capable protocol
+   carried; denials audited without secrets.
+5. All §8 lab tests green in CI-equivalent local runs; existing broker
+   (21) and app suites unaffected.
+6. No production deployment, credentials, or network access without the
+   external gate items (owner host, partner authorization, real cert).
+
+*Companion:* `RELAY_BROKER_SETUP.md` (7C.1 runbook + honest enforcement
+status), `PHASE7C1_CHECKPOINT.md`. This audit adds no code.
