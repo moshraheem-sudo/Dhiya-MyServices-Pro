@@ -413,3 +413,56 @@ Read-only protocol handlers behind the 7C.2-C dispatcher gate
   propagation into handlers; credential custody beyond env/file
   (no OS keystore on the gateway host yet); no live-device verification
   (synthetic fixtures only, per instruction).
+
+## 14. Phase 7C.2-D.2 implementation status (SSH read driver)
+
+`SshReadHandler` (`GatewaySshDriver.kt`), still zero-dependency: a
+minimal SSH-2 client subset implemented in-module.
+
+- **Crypto/transport:** diffie-hellman-group14-sha256 key exchange
+  (RFC 3526 prime), aes128-ctr + hmac-sha2-256 packet protection
+  (RFC 4253 framing, packet_length in clear, MAC verified per packet),
+  password auth only. Server algorithm lists are intersected against
+  the client's fixed proposals (`kex-mismatch` otherwise).
+- **Strict host-key pinning:** per-device-id SHA256 fingerprints
+  (`SHA256:<base64-nopad>`) are mandatory — an unpinned device fails
+  (`host-key-unpinned`) **before connecting**; a mismatched key fails
+  (`host-key-mismatch`) after kex but **before authentication**; the
+  exchange-hash RSA signature (rsa-sha2-256/512, ssh-rsa) is verified
+  against the presented host key. Pin comparison is constant-time.
+- **Predefined readings only:** `readingKey -> exact command` map
+  validated at construction (keys charset-checked; commands single-line,
+  ≤512 chars, no shell metacharacters `; & | > < $ `` `). Unknown keys
+  fail (`unknown-reading`) before connecting. The exec request carries
+  the mapped string verbatim — request input never becomes command text.
+- **Channel discipline:** one session channel, one exec request; no
+  shell/PTY/subsystem requests are ever sent, forwarding/global requests
+  are never originated (server global requests answered failure when
+  they ask). Exit-status captured; non-zero ⇒ `exit-status-<n>`;
+  stdout capped (default 64 KiB, `output-too-large`); stderr counted
+  toward the cap and discarded.
+- **Deadlines/cancellation:** one overall deadline bounds connect +
+  handshake + auth + exec; socket reads are sliced at 50 ms against the
+  deadline and thread interruption, so dispatcher cancellation aborts
+  promptly anywhere in the protocol. Password via wiped `CharArray`
+  provider; failures are fixed `DriverFailureException` codes.
+- **CLI wiring (`Main`):** `--ssh-user`, `--ssh-pass-env`,
+  `--ssh-pins-env` (env: `deviceId=SHA256:...` comma list),
+  `--ssh-commands-file` (`reading-key=exact command` lines).
+- **Verification:** `GatewaySshDriverTest` 10/10 against an in-JVM
+  minimal SSH server fixture (independently framed server transport,
+  generated RSA host key, password auth, exec channel): dispatcher
+  success with server-verified exact mapped command + wiped password
+  array; pin mismatch ⇒ denied before auth (0 auth attempts); unpinned
+  and unknown-reading ⇒ denied before connect (0 accepts); wrong
+  password ⇒ sanitized `auth-failed`; non-zero exit, over-cap output,
+  silent-server timeout, dispatcher unauthorized ⇒ zero connects;
+  invalid mappings rejected at construction. Suites: gateway 39/39,
+  relay-server 27/27. No Android changes → no APK rebuild.
+- **Remaining gaps:** interop is fixture-verified only (no local sshd
+  available to test against; real OpenSSH negotiation quirks — e.g.
+  strict-kex extension, other kex/cipher/host-key algorithms such as
+  curve25519/ecdsa/ed25519 — are unsupported by design in this subset);
+  publickey auth not implemented (password only); per-request deadline
+  still not propagated by the dispatcher (handler-local deadline);
+  gateway-host credential custody beyond env/file unchanged.

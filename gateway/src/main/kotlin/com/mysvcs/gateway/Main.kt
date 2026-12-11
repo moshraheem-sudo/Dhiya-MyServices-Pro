@@ -28,6 +28,10 @@ import javax.net.ssl.TrustManagerFactory
  *   [--snmp-community-env GW_SNMP_COMMUNITY]
  *   [--routeros-user <username>] [--routeros-pass-env GW_ROS_PASS]
  * (RouterOS TLS 8729 reuses --tls-store/--insecure-lab-tls context.)
+ * SSH (7C.2-D.2): [--ssh-user <username>] [--ssh-pass-env GW_SSH_PASS]
+ *   [--ssh-pins-env GW_SSH_PINS]      (env: deviceId=SHA256:...[,deviceId=SHA256:...])
+ *   [--ssh-commands-file readings.txt] (lines: reading-key=exact command)
+ * Devices without a pin fail closed (host-key-unpinned) before connecting.
  */
 fun main(args: Array<String>) {
     val opts = parseArgs(args)
@@ -67,13 +71,39 @@ fun main(args: Array<String>) {
                 { v.toCharArray() }
             }
         }
-    val deviceHandlers = GatewayDeviceDrivers.readOnlyHandlers(
-        resolver = resolver,
-        snmpCommunityProvider = envProvider(opts["snmp-community-env"]),
-        routerOsUsername = opts["routeros-user"] ?: "",
-        routerOsPasswordProvider = envProvider(opts["routeros-pass-env"]),
-        routerOsSslContext = sslContext
-    )
+    val deviceHandlers = mutableMapOf<OperationType, OperationHandler>().apply {
+        putAll(
+            GatewayDeviceDrivers.readOnlyHandlers(
+                resolver = resolver,
+                snmpCommunityProvider = envProvider(opts["snmp-community-env"]),
+                routerOsUsername = opts["routeros-user"] ?: "",
+                routerOsPasswordProvider = envProvider(opts["routeros-pass-env"]),
+                routerOsSslContext = sslContext
+            )
+        )
+    }
+    run {
+        val pins = parseSshPins(opts["ssh-pins-env"]?.let { System.getenv(it) })
+        val commands = opts["ssh-commands-file"]?.let { path ->
+            try {
+                parseSshCommands(File(path).readLines())
+            } catch (e: Exception) {
+                System.err.println("WARNING: cannot read --ssh-commands-file ($path): ${e.javaClass.simpleName}; SSH readings disabled.")
+                null
+            }
+        }
+        val sshHandler = GatewaySshDrivers.readOnlyHandler(
+            resolver = resolver,
+            username = opts["ssh-user"] ?: "",
+            passwordProvider = envProvider(opts["ssh-pass-env"]),
+            hostKeyPins = pins,
+            commandMap = commands ?: emptyMap()
+        )
+        if (sshHandler != null) {
+            deviceHandlers[OperationType.SSH_READ] = sshHandler
+            println("ssh handler registered: pins=${pins.size} readings=${(commands ?: emptyMap()).size} (pins are per-device; unpinned devices fail closed)")
+        }
+    }
     if (deviceHandlers.isNotEmpty()) {
         println("device handlers registered: ${deviceHandlers.keys.map { it.wire }.sorted()}")
     }
@@ -141,6 +171,28 @@ private fun buildSslContext(opts: Map<String, String>): SSLContext? {
     val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
     tmf.init(ks)
     return SSLContext.getInstance("TLS").apply { init(null, tmf.trustManagers, null) }
+}
+
+/** Parse `deviceId=SHA256:... (,deviceId=SHA256:...)*` from the pins env value. */
+internal fun parseSshPins(raw: String?): Map<String, String> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return raw.split(",").mapNotNull { entry ->
+        val idx = entry.indexOf('=')
+        if (idx <= 0) null else entry.substring(0, idx).trim() to entry.substring(idx + 1).trim()
+    }.toMap()
+}
+
+/** Parse reading-key=exact-command lines (# comments allowed); later lines win. */
+internal fun parseSshCommands(lines: List<String>): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    for (line in lines) {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+        val idx = trimmed.indexOf('=')
+        if (idx <= 0) continue
+        out[trimmed.substring(0, idx).trim()] = trimmed.substring(idx + 1).trim()
+    }
+    return out
 }
 
 private fun parseArgs(args: Array<String>): MutableMap<String, String> {
