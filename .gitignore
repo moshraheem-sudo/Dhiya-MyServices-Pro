@@ -25,3 +25,7 @@ google-services.json
 
 .aistudio/
 work/
+
+# Relay broker build outputs (never track)
+relay-server/build/
+**/build/

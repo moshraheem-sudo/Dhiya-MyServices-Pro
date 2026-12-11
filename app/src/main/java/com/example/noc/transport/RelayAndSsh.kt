@@ -158,9 +158,11 @@ class WsRelayDeviceTransport(
         val token = tokenProvider()
         if (token.isBlank()) return null
         val reply = kotlinx.coroutines.CompletableDeferred<String?>()
-        val url = wsUrl.toHttpUrlOrNull() ?: return null
-        val request = okhttp3.Request.Builder().url(url)
-            .header("Authorization", "Bearer $token").build()
+        // toHttpUrlOrNull rejects ws:// schemes OkHttp itself accepts; validate
+        // by building the request (throws IllegalArgumentException if malformed).
+        val request = runCatching {
+            okhttp3.Request.Builder().url(wsUrl).header("Authorization", "Bearer $token").build()
+        }.getOrNull() ?: return null
         val ws = client.newWebSocket(request, object : okhttp3.WebSocketListener() {
             override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
                 if (!reply.isCompleted) reply.complete(text)
@@ -223,8 +225,9 @@ class WsRelayDeviceTransport(
         val token = tokenProvider()
         if (token.isBlank()) return null
         val socket = WsRelaySocket(host, port)
-        val url = wsUrl.toHttpUrlOrNull() ?: return null
-        val request = okhttp3.Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+        val request = runCatching {
+            okhttp3.Request.Builder().url(wsUrl).header("Authorization", "Bearer $token").build()
+        }.getOrNull() ?: return null
         val ws = client.newWebSocket(request, socket.listener())
         socket.ws = ws
         val openReq = JSONObject().put("op", "open").put("host", host).put("port", port).put("tls", useTls)
