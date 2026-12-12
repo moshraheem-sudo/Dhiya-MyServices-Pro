@@ -11,6 +11,9 @@ enum class TelemetrySource(val labelAr: String, val labelEn: String) {
     RADIUS_ACCT("محاسبة RADIUS", "RADIUS Accounting"),
     SITE_AGENT_PUSH("وكيل الموقع", "Site Agent"),
     SSH_RO("SSH (قراءة فقط)", "SSH (RO)"),
+    // Phase 7C.2-E.3-A: telemetry returned by an authorized typed operation
+    // through the site gateway (broker-mediated; never a raw relay channel).
+    REMOTE_GATEWAY_RO("بوابة عن بُعد (قراءة فقط)", "Remote Gateway (RO)"),
     MANUAL_ENTRY("إدخال يدوي", "Manual Entry")
 }
 

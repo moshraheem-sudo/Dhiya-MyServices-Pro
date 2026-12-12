@@ -954,3 +954,47 @@ unchanged from E.2-A: SHA-256
 Remaining gaps unchanged: live (non-fixture) verification, SNMPv3
 SHA-256/DES interop, publickey/curve25519 SSH, on-device phone check.
 
+### 25. Phase 7C.2-E.3-A — Device monitoring integration
+
+Status: **integrated and verified through the production call path**
+(`NocPhase7C2E3ATest` 5/5). `LiveNetworkProbeCoordinator` now accepts
+`remoteOperationClientProvider` + `remoteMappingsProvider`; the ViewModel
+wires its live `remoteOperationClient` (hot-swapped relay settings) and an
+explicit `remoteDeviceMappings` config (empty by default — no mappings are
+fabricated; an authorized settings surface can populate it later without
+coordinator changes). Both the coordinator sweep and the single-node
+refresh (`probeSingleNodeAndPersist`) share the path via `attemptProbeOnce`.
+
+Behavior contract:
+- A node with an explicit `RemoteDeviceMapping` is polled remotely **only
+  when the direct LAN route is not verified**; verified direct LAN always
+  takes the existing paths unchanged.
+- Company/site scope is checked against the mapping before dispatch
+  (mismatch = fail-closed error outcome, zero network activity). The
+  broker still derives authority from its enrolled record.
+- Remote results are final for the attempt: success maps only genuinely
+  returned fields (firmware/cpu/uptime/signal/ccq/temperature/optical)
+  onto the node with source `REMOTE_GATEWAY_RO`, quality VALID,
+  freshness MEASURED, poll timestamp and measured duration as latency.
+  Any failure (denied/auth/timeout/handler/transport) persists DEGRADED
+  (OFFLINE past the failure threshold) + MISSING_INTERIM + STALE/UNKNOWN
+  freshness with the accurate outcome in the summary — **never** falling
+  back to raw relay channels, LAN probing via the routing transport, or
+  another protocol path.
+- Confirmed defect fixed in the shared freshness derivation: a failed
+  poll's attempt timestamp made `refreshNodeFreshness` claim MEASURED;
+  MISSING_INTERIM nodes now persist STALE/UNKNOWN (all suites green).
+
+Verified with fixtures (real broker + gateway + RouterOS device):
+measured telemetry persisted from a sweep; broker denial and scope
+mismatch fail closed with counting-transport proof of zero socket/LAN
+activity and zero device contact; verified LAN route bypasses remote
+entirely (LAN source persisted, fixture untouched); single-node refresh
+uses the same remote path. UI and subscriber screens unchanged.
+
+Suite after E.3-A: app 149/149 (5 new), gateway 116/116 (1 POSIX skip),
+relay-server 30/30. Debug APK SHA-256
+`15cc67e9573631f2cee460efe645a6cf6695e6dcf1120af085bca6f1794a2020`.
+Remaining gaps: mappings have no settings UI yet (explicit config only);
+live (non-fixture) verification and on-device phone check outstanding.
+

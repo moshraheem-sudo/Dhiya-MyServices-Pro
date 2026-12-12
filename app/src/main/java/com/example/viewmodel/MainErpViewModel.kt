@@ -153,16 +153,6 @@ class MainErpViewModel(
                 com.example.noc.contracts.TransportMode.DIRECT_LAN
         }
     ),
-    private val probeCoordinator: LiveNetworkProbeCoordinator? = persistentNocRepo?.let { repo ->
-        LiveNetworkProbeCoordinator(
-            persistentRepo = repo,
-            transport = routingTransport,
-            routeVerified = {
-                lanMonitor?.reachability?.value?.mode ==
-                    com.example.noc.contracts.TransportMode.DIRECT_LAN
-            }
-        )
-    },
     private val appContext: Context? = null
 ) : ViewModel() {
 
@@ -178,11 +168,34 @@ class MainErpViewModel(
     // ciphertext by the relay status loop) and feeds the shared tracker;
     // company isolation comes from the active company in UI state. Additive:
     // direct-LAN probing and all subscriber interfaces are unchanged.
+    /** Explicit nodeId -> RemoteDeviceMapping configuration for E.3-A.
+     *  Empty until an authorized settings surface populates it; the broker
+     *  remains the authority for every dispatched operation. */
+    val remoteDeviceMappings: Map<String, com.example.noc.engine.RemoteDeviceMapping> = emptyMap()
+
     val remoteOperationClient = com.example.noc.transport.RemoteOperationClient(
         relayTransport = relayTransport,
         tracker = relayTracker,
         companyIdProvider = { _uiState.value.activeCompany?.id }
     )
+
+    private val probeCoordinator: LiveNetworkProbeCoordinator? = persistentNocRepo?.let { repo ->
+        LiveNetworkProbeCoordinator(
+            persistentRepo = repo,
+            transport = routingTransport,
+            routeVerified = {
+                lanMonitor?.reachability?.value?.mode ==
+                    com.example.noc.contracts.TransportMode.DIRECT_LAN
+            },
+            // Phase 7C.2-E.3-A: remote gateway polling for explicitly mapped
+            // nodes when not on the verified direct LAN. Providers read
+            // the client/mappings lazily, after construction. Mappings
+            // are explicit configuration only — none are fabricated here; an
+            // empty set preserves today's direct-LAN behavior exactly.
+            remoteOperationClientProvider = { remoteOperationClient },
+            remoteMappingsProvider = { remoteDeviceMappings }
+        )
+    }
 
     val nocEngine = NocLocalEngine()
     private val _nocWorkspaceMode = MutableStateFlow(

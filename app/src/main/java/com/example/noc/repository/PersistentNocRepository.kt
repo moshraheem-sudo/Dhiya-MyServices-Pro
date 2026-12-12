@@ -16,6 +16,7 @@ import com.example.noc.engine.SubscriberAssociationEngine
 import com.example.noc.model.AlertRecord
 import com.example.noc.model.AlertTimelineEvent
 import com.example.noc.model.DataFreshness
+import com.example.noc.model.TelemetryQuality
 import com.example.noc.model.DeviceCredentialProfile
 import com.example.noc.model.DeviceInspectionRecord
 import com.example.noc.model.DistributionBox
@@ -776,6 +777,15 @@ class PersistentNocRepository(
                 node.state == NocNodeState.AGENT_DISCONNECTED
             ) {
                 return node.copy(freshness = DataFreshness.UNKNOWN)
+            }
+            // Phase 7C.2-E.3-A: a failed poll (MISSING_INTERIM) produced no
+            // measurement, so poll-attempt recency must not claim MEASURED
+            // freshness. The last genuine measurement is stale (or unknown
+            // when none exists); quality/state carry the error explicitly.
+            if (node.telemetryQuality == TelemetryQuality.MISSING_INTERIM) {
+                return node.copy(
+                    freshness = if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN
+                )
             }
             val age = (nowMillis - node.lastPollMillis).coerceAtLeast(0L)
             val fresh = when {

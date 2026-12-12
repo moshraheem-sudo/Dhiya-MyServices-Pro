@@ -105,6 +105,14 @@ class LiveNetworkProbeCoordinator(
         RealSnmpClient(udpExchange = com.example.noc.transport.TransportSockets.udpExchange(it))
     } ?: RealSnmpClient(),
     private val retryPolicy: ProbeRetryPolicy = ProbeRetryPolicy(),
+    /** Phase 7C.2-E.3-A: broker-mediated typed remote operations. Providers
+     *  (not instances) so the ViewModel can wire its hot-swapped relay
+     *  client/settings after construction without changing sweep code. Null
+     *  client or no mapping preserves the existing direct-LAN paths exactly.
+     *  Declared before [lanProber] so existing trailing-lambda callers keep
+     *  binding to lanProber unchanged. */
+    private val remoteOperationClientProvider: () -> com.example.noc.transport.RemoteOperationClient? = { null },
+    private val remoteMappingsProvider: () -> Map<String, RemoteDeviceMapping> = { emptyMap() },
     private val lanProber: suspend (String) -> ProbeResult = { host -> NetworkProbeHelper.probeHost(host) }
 ) : ProbeSchedulerContract {
 
@@ -482,6 +490,15 @@ class LiveNetworkProbeCoordinator(
         secret: String
     ): NodeProbeOutcome {
         val now = System.currentTimeMillis()
+        // Phase 7C.2-E.3-A: an explicitly mapped node that is NOT on the
+        // verified direct LAN is polled through the authorized typed remote
+        // operation path. Its result (success or failure) is final for this
+        // attempt — never fall back to raw relay channels, LAN probing via
+        // the routing transport, or any other protocol path. Direct LAN
+        // takes precedence whenever the route is verified.
+        remoteMappingFor(node)?.let { mapping ->
+            return attemptRemoteProbeOnce(node, mapping, now)
+        }
         val proto = credential?.protocol ?: node.managementProtocol
 
         when (proto) {
@@ -733,6 +750,75 @@ class LiveNetworkProbeCoordinator(
             freshness = freshness
         )
         return NodeProbeOutcome(node = updatedNode, point = pt, summary = probe.detail)
+    }
+
+    /** Explicit remote mapping for [node], or null when the existing LAN
+     *  paths apply (no mapping, no client, or route verified direct-LAN). */
+    private fun remoteMappingFor(node: NocNode): RemoteDeviceMapping? {
+        if (routeVerified()) return null
+        if (remoteOperationClientProvider() == null) return null
+        return remoteMappingsProvider()[node.id]
+    }
+
+    private suspend fun attemptRemoteProbeOnce(
+        node: NocNode,
+        mapping: RemoteDeviceMapping,
+        now: Long
+    ): NodeProbeOutcome {
+        // Fail closed on scope mismatch: a mapping for another company/site
+        // must never dispatch (and must not fall back to any other path).
+        if (mapping.companyId != node.companyId || mapping.siteId != node.siteId) {
+            return remoteFailureOutcome(
+                node,
+                "scope-mismatch (mapping ${mapping.companyId}/${mapping.siteId} != node ${node.companyId}/${node.siteId})",
+                now,
+                retryPolicy.failureThresholdBeforeOffline
+            )
+        }
+        val client = remoteOperationClientProvider()
+            ?: return remoteFailureOutcome(node, "unconfigured:remote client unavailable", now, retryPolicy.failureThresholdBeforeOffline)
+        val safeId = node.id.map { if (it.isLetterOrDigit() || it == '-' || it == '_' || it == '.') it else '-' }.joinToString("").take(80)
+        val outcome = client.execute(
+            com.example.noc.transport.RemoteOperationRequest(
+                deviceId = mapping.remoteDeviceId,
+                params = mapping.params,
+                companyId = node.companyId,
+                siteId = node.siteId,
+                gatewayId = mapping.gatewayId,
+                timeoutMs = retryPolicy.timeoutMs.toLong().coerceIn(1_000L, 60_000L),
+                requestId = "remote-$safeId-$now"
+            )
+        )
+        return when (outcome) {
+            is com.example.noc.transport.RemoteOperationOutcome.Success -> {
+                val updated = applyRemoteReading(node, outcome.reading, now, outcome.durationMs)
+                val pt = TelemetryPoint(
+                    timestampMillis = now,
+                    nodeId = node.id,
+                    rxMbps = updated.rxMbps,
+                    txMbps = updated.txMbps,
+                    latencyMs = updated.latencyMs,
+                    packetLossPct = updated.packetLossPct,
+                    signalDbm = updated.signalDbm,
+                    temperatureC = updated.temperatureC,
+                    quality = TelemetryQuality.VALID,
+                    source = TelemetrySource.REMOTE_GATEWAY_RO,
+                    freshness = DataFreshness.MEASURED
+                )
+                NodeProbeOutcome(
+                    node = updated,
+                    point = pt,
+                    summary = "Remote gateway OK (${outcome.durationMs}ms, operation=${outcome.operation}): ${updated.snmpProfileSummary}",
+                    transportKind = null
+                )
+            }
+            else -> remoteFailureOutcome(
+                node,
+                remoteOutcomeSummary(outcome),
+                now,
+                retryPolicy.failureThresholdBeforeOffline
+            )
+        }
     }
 
     suspend fun executeRouterOsBundle(
