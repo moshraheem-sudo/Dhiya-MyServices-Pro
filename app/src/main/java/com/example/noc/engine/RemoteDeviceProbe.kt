@@ -38,6 +38,22 @@ data class RemoteDeviceMapping(
     }
 }
 
+/** Keys that carry an actual measurement (E.3-B.1). Vendor/httpStatus/rows
+ *  alone or an all-blank map is NOT a measurement and must never renew
+ *  freshness. SNMP walk/get keys are OIDs (leading '.') or `value`. */
+private val GENUINE_READING_KEYS = setOf(
+    "version", "board-name", "boardname", "cpu-load", "cpuload", "cpu",
+    "uptime", "uptimeseconds", "signaldbm", "signal", "rssi", "signalstrength",
+    "ccq", "txccq", "ccqpercent", "temperature", "temperaturec", "rxdbm",
+    "rxpower", "rxpwr", "stdout", "ssid", "firmware", "firmwareversion",
+    "identity", "sysname", "name", "value", "voltage", "voltagev", "oid"
+)
+
+fun isGenuineReading(reading: Map<String, String>): Boolean =
+    reading.entries.any { (k, v) ->
+        v.isNotBlank() && (k.lowercase() in GENUINE_READING_KEYS || k.startsWith("."))
+    }
+
 /** Accurate one-line state for a non-success remote outcome (never synthesized success). */
 fun remoteOutcomeSummary(outcome: RemoteOperationOutcome): String = when (outcome) {
     is RemoteOperationOutcome.Success -> "remote success"
@@ -118,11 +134,17 @@ fun remoteFailureOutcome(
     failureThreshold: Int
 ): NodeProbeOutcome {
     val nextFailures = node.consecutiveFailures + 1
-    val isOfflineNow = nextFailures >= failureThreshold.coerceAtLeast(1)
+    // E.3-B.1: a remote poll failure (gateway/auth/transport/device-error)
+    // never confirms a device outage by itself: reachability stays at its
+    // last measured value and state caps at DEGRADED (RCA's MISSING_INTERIM
+    // rule), so remote failures cannot aggregate into false outages. Only
+    // direct measurement evidence can mark a node OFFLINE. The threshold
+    // parameter is retained for call-site symmetry but intentionally unused.
+    @Suppress("UNUSED_PARAMETER") val unusedThreshold = failureThreshold
     val freshness = if (node.lastPollMillis > 0L) DataFreshness.STALE else DataFreshness.UNKNOWN
     val updated = node.copy(
-        rawReachable = !isOfflineNow && node.rawReachable,
-        state = if (isOfflineNow) NocNodeState.OFFLINE else NocNodeState.DEGRADED,
+        rawReachable = node.rawReachable,
+        state = NocNodeState.DEGRADED,
         // No new measurement: node keeps its last genuine source; the point
         // records the attempted remote source with MISSING_INTERIM quality.
         telemetryQuality = TelemetryQuality.MISSING_INTERIM,

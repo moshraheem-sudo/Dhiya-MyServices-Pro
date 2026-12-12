@@ -45,6 +45,10 @@ class GatewayCpeDriverTest {
     private inner class VendorHttpFixture(https: Boolean = false, httpsConfigurator: HttpsConfigurator? = null) {
         val records = Collections.synchronizedList(mutableListOf<Recorded>())
         @Volatile var huaweiPasswordOk = true
+        // Phase 7C.2-E.3-B.1 failure-injection flags.
+        @Volatile var ubiquiti500 = false
+        @Volatile var huaweiInfo500 = false
+        @Volatile var zteNoRx = false
         val server: HttpServer = if (https) HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         else HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val port: Int get() = server.address.port
@@ -78,16 +82,18 @@ class GatewayCpeDriverTest {
                         }
                     }
                     "/html/amp/opticinfo/opticinfo.asp" -> {
-                        if (cookie?.contains("sid=fixture-sid") != true) send(401, "login required")
+                        if (huaweiInfo500) send(500, "boom")
+                        else if (cookie?.contains("sid=fixture-sid") != true) send(401, "login required")
                         else send(200, "<script>new stOpticInfo(\"-21.5 dBm\",\"3.3\",\"0.52\",\"-19.0 dBm\",\"34\"); new stSendStatus(\"0\");</script>")
                     }
                     "/start.ghtml" -> send(200, "<html><input name=\"sessionid\" value=\"zTok123\"></html>")
                     "/login.gch" -> {
                         if (formField("password") == "fixture-pass") send(200, "ok") else send(401, "denied")
                     }
-                    "/getpage.gch" -> send(200, "<html>Received optical power -19.25 dBm</html>")
+                    "/getpage.gch" -> if (zteNoRx) send(200, "<html>no data</html>") else send(200, "<html>Received optical power -19.25 dBm</html>")
                     "/index.cgi" -> {
-                        if (cookie?.contains("SESSIONID=abc123") != true) send(401, "no session")
+                        if (ubiquiti500) send(500, "boom")
+                        else if (cookie?.contains("SESSIONID=abc123") != true) send(401, "no session")
                         else send(200, """{"ssid":"LabAP","signal":-58,"ccq":92.5,"tx_ccq":88.0,"fwVersion":"v8.7.0","uptime":12345}""")
                     }
                     "/login.html" -> send(200, "<html>login</html>")
@@ -519,5 +525,55 @@ class GatewayCpeDriverTest {
         val credsParsed = parseCpeCredentials("ont1=admin:pw:with:colons,cpe1=:onlypass")
         assertEquals("admin" to "pw:with:colons", credsParsed["ont1"])
         assertEquals("" to "onlypass", credsParsed["cpe1"])
+    }
+
+    // ------------------------------------------------- E.3-B.1 false-success guards
+
+    @Test
+    fun ubiquitiHttp500StatusPageFailsNotEmptySuccess() {
+        val fx = VendorHttpFixture()
+        fx.ubiquiti500 = true
+        val device = httpDevice("cpe-ubnt", fx.port)
+        val p = policyFor(device)
+        val handler = CpeTelemetryHandler(
+            resolver = { p.device(it) },
+            profiles = mapOf("cpe-ubnt" to CpeProfile(CpeVendor.UBIQUITI)),
+            credentialProvider = creds()
+        )
+        val result = dispatcher(p, mapOf(OperationType.CPE_TELEMETRY_READ to handler)).dispatch(cpeRequest("cpe-ubnt"))
+        assertTrue("expected Failed got $result", result is OperationResult.Failed)
+        assertEquals("http-500", (result as OperationResult.Failed).detail)
+    }
+
+    @Test
+    fun huaweiOpticInfo500FailsNotEmptySuccess() {
+        val fx = VendorHttpFixture()
+        fx.huaweiInfo500 = true
+        val device = httpDevice("ont-huawei", fx.port)
+        val p = policyFor(device)
+        val handler = OntOpticalHandler(
+            resolver = { p.device(it) },
+            profiles = mapOf("ont-huawei" to OntProfile(OntVendor.HUAWEI)),
+            credentialProvider = creds()
+        )
+        val result = dispatcher(p, mapOf(OperationType.ONT_OPTICAL_READ to handler)).dispatch(ontRequest("ont-huawei"))
+        assertTrue("expected Failed got $result", result is OperationResult.Failed)
+        assertEquals("http-500", (result as OperationResult.Failed).detail)
+    }
+
+    @Test
+    fun ztePageWithoutRxFailsEmptyReading() {
+        val fx = VendorHttpFixture()
+        fx.zteNoRx = true
+        val device = httpDevice("ont-zte", fx.port)
+        val p = policyFor(device)
+        val handler = OntOpticalHandler(
+            resolver = { p.device(it) },
+            profiles = mapOf("ont-zte" to OntProfile(OntVendor.ZTE)),
+            credentialProvider = { id -> if (id == "ont-zte") DeviceCredential("admin", "fixture-pass".toCharArray()) else null }
+        )
+        val result = dispatcher(p, mapOf(OperationType.ONT_OPTICAL_READ to handler)).dispatch(ontRequest("ont-zte"))
+        assertTrue("expected Failed got $result", result is OperationResult.Failed)
+        assertEquals("empty-reading", (result as OperationResult.Failed).detail)
     }
 }

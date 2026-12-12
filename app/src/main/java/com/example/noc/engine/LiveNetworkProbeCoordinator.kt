@@ -789,6 +789,15 @@ class LiveNetworkProbeCoordinator(
                 requestId = "remote-$safeId-$now"
             )
         )
+        // E.3-B.1: a content-free success map (e.g. vendor/httpStatus only
+        // from a failed device page the gateway did not reject) is not a
+        // measurement — fail closed, preserve last valid values/timestamps.
+        if (outcome is com.example.noc.transport.RemoteOperationOutcome.Success &&
+            !isGenuineReading(outcome.reading)
+        ) {
+            persistRemoteOntReading(node, mapping, null, "empty-reading", now)
+            return remoteFailureOutcome(node, "empty-reading", now, retryPolicy.failureThresholdBeforeOffline)
+        }
         return when (outcome) {
             is com.example.noc.transport.RemoteOperationOutcome.Success -> {
                 persistRemoteOntReading(node, mapping, outcome.reading, null, now)

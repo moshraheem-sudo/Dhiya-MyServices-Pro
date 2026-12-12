@@ -1044,3 +1044,73 @@ Remaining gaps: live verification; CCQ/signal history charts depend on
 accumulated scoped points over time (latest-only until then, as labeled
 in the existing UI).
 
+
+## 27. Phase 7C.2-E.3-B.1 — telemetry accuracy & reachability fix (2026-12-11)
+
+**Defect confirmed (in the E.3-B fixture, before the fix):** a Ubiquiti CPE
+answering HTTP 500 on `/index.cgi` produced a gateway `Success` reading map
+containing only `vendor`/`httpStatus` — no signal, CCQ, firmware, or uptime —
+which the app then applied as a genuine measurement. A device error page was
+indistinguishable from telemetry.
+
+**Gateway fix (`GatewayCpeDrivers.kt`):** two shared guards in the CPE/ONT
+drivers — `requireSuccessStatus` (401 stays `auth-failed`; any other non-2xx
+is `http-<status>`, never parsed as data) and `requireGenuineReading`
+(`empty-reading` when no measurement key is present). Applied and audited:
+
+- Ubiquiti status page: non-2xx rejected; genuine keys
+  ssid/ccq/txCcq/firmware/uptime/signalDbm.
+- Tenda `getStatus`: non-2xx rejected; genuine ssid/signal/wifi keys.
+- TP-Link legacy `StatusRpm.htm`: non-2xx rejected after the existing
+  password-page auth heuristic; genuine uptime/signalDbm.
+- Huawei ONT: login 401/`>=400` explicit; opticinfo non-2xx rejected;
+  missing Rx ⇒ `empty-reading` (previously a success map with vendor only).
+- ZTE ONT: login `>=400` explicit; page non-2xx rejected; missing Rx ⇒
+  `empty-reading`.
+- MikroTik CPE (RouterOS binary in the CPE handler): zero rows **and** no
+  system identity ⇒ `empty-reading` (a zero-row answer with an identity is a
+  genuine empty query result and still succeeds gateway-side; the app guard
+  below still blocks freshness renewal from content-free maps).
+
+RouterOS binary/REST read handlers (`GatewayDeviceDrivers`,
+`GatewayRouterOsRest`) intentionally keep empty-result-set successes — an
+empty collection is a legitimate query answer — but the app-side guard makes
+them unable to renew freshness. SNMP/SSH handlers already require their
+value/stdout payloads; blank payloads are likewise blocked app-side.
+
+**Tests (gateway):** `GatewayCpeDriverTest` +3 — Ubiquiti HTTP-500 status
+page ⇒ `Failed/http-500`, Huawei opticinfo HTTP-500 ⇒ `Failed/http-500`,
+ZTE page without Rx ⇒ `Failed/empty-reading` (fixture flags `ubiquiti500`,
+`huaweiInfo500`, `zteNoRx` in `VendorHttpFixture`).
+
+**App defense-in-depth (`RemoteDeviceProbe.isGenuineReading`):** a success
+map is a measurement only if some genuine key (telemetry names, SNMP `value`,
+or OID keys starting `.`) has a non-blank value; `vendor`/`httpStatus`/`rows`
+alone or an all-blank map is not. The coordinator converts non-genuine
+successes to the `empty-reading` failure path **before** any persistence:
+no freshness renewal, no optical sample, last genuine values and original
+timestamps preserved.
+
+**Reachability honesty (`remoteFailureOutcome`):** a remote poll failure
+(gateway unreachable, auth failure, transport error, device HTTP error,
+empty reading) now **never** confirms an outage: `rawReachable` keeps its
+last measured value and state caps at `DEGRADED` (RCA's MISSING_INTERIM
+rule), with the failure count still incrementing so `remoteFailureOutcome`
+summaries/incident counters remain visible. Only direct measurement
+evidence can mark a node OFFLINE — remote failures therefore cannot
+aggregate into false outages in RCA. Failure details stay distinct
+(`http-500`, `empty-reading`, `auth-failed`, `timeout`, …) and surface in
+analytics (`remoteLinkState=FAILING`, `remoteFailureDetail`); no failure
+path falls back to raw relay/LAN probing (unauthorized-fallback guard
+unchanged, asserted by zero socket/TCP counts in the new test).
+
+**App test:** `NocPhase7C2E3BTest.http500PagesDoNotRenewFreshnessOrCreateSamples`
+(real gateway 500 pages via the full coordinator→Room→analytics path):
+signal/CCQ/Rx preserved, exactly the original optical sample/timestamp,
+ONU `STALE`, `remoteLinkState=FAILING`, detail contains `http-500`, zero
+fallback sockets; the transport-drop failure test now asserts
+`deviceReachability=DEGRADED` exactly.
+
+**Verification:** `:app:testDebugUnitTest` **152/152**, `:gateway:test`
+**119/119** (1 pre-existing POSIX skip), `:relay-server:test` **30/30**.
+APK SHA-256 `94b81ad6fd0c69d666330eac2478412c44dfaa6b3ce9c6b352b85637dc054f3e`.

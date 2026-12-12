@@ -283,6 +283,21 @@ private fun <T> withSecret(provider: (String) -> DeviceCredential?, deviceId: St
 // ------------------------------------------------------------- ONT driver
 
 /**
+ * Phase 7C.2-E.3-B.1: a telemetry/status response is only a measurement when
+ * it actually arrived successfully. 401 stays the auth failure; any other
+ * non-2xx is a device/HTTP failure — never parsed as an (empty) success.
+ */
+private fun requireSuccessStatus(status: Int) {
+    if (status == 401) throw DriverFailureException("auth-failed")
+    if (status !in 200..299) throw DriverFailureException("http-$status")
+}
+
+/** A reading map with none of [genuineKeys] carries no measurement at all. */
+private fun requireGenuineReading(out: Map<String, String>, vararg genuineKeys: String) {
+    if (genuineKeys.none { !out[it].isNullOrBlank() }) throw DriverFailureException("empty-reading")
+}
+
+/**
  * ONT optical readings (ONT_OPTICAL_READ): Huawei and ZTE ONT web flows
  * mirroring the app drivers. ZTE ONTs have several firmware variants; the
  * flow is fixture-verified only and reported as unverified against real
@@ -329,10 +344,15 @@ class OntOpticalHandler(
         val sid = s.cookie("sid")
         val loginLooksFailed = login.status == 401 || (login.body.contains("login", true) && sid == null && !login.body.contains("optic", true))
         if (sid == null && loginLooksFailed) throw DriverFailureException("auth-failed")
+        if (login.status == 401) throw DriverFailureException("auth-failed")
+        if (login.status >= 400) throw DriverFailureException("http-${login.status}")
         val info = s.request("GET", "/html/amp/opticinfo/opticinfo.asp")
         if (info.status == 401 || (info.body.contains("/login", true) && parseRxDbm(info.body) == null)) {
             throw DriverFailureException("auth-failed")
         }
+        // E.3-B.1: a 5xx/empty optic page is a failed read, not a success
+        // map with vendor/httpStatus only.
+        requireSuccessStatus(info.status)
         val opticArgs = Regex("(?i)new stOpticInfo\\s*\\(\\s*\"([^\"]*)\"\\s*,\\s*\"([^\"]*)\"\\s*,\\s*\"([^\"]*)\"\\s*,\\s*\"([^\"]*)\"\\s*,\\s*\"([^\"]*)\"")
             .find(info.body)?.let { m -> (1..5).map { m.groupValues[it] } }
         val sendStatus = Regex("(?i)new stSendStatus\\s*\\(\\s*\"([^\"]*)\"").find(info.body)?.groupValues?.get(1)
@@ -344,6 +364,7 @@ class OntOpticalHandler(
             }
         }
         val rx = parseRxDbm(info.body) ?: rxFromArgs
+        if (rx == null) throw DriverFailureException("empty-reading")
         val out = LinkedHashMap<String, String>()
         out["vendor"] = "huawei"
         out["httpStatus"] = info.status.toString()
@@ -364,9 +385,10 @@ class OntOpticalHandler(
             s.form("username" to user, "password" to secret, "sessionid" to token, "action" to "login")
         )
         if (login.status == 401) throw DriverFailureException("auth-failed")
+        if (login.status >= 400) throw DriverFailureException("http-${login.status}")
         val page = s.request("GET", "/getpage.gch?pid=1002&nextpage=html/amp/opticinfo.asp")
-        if (page.status == 401) throw DriverFailureException("auth-failed")
-        val rx = parseRxDbm(page.body)
+        requireSuccessStatus(page.status)
+        val rx = parseRxDbm(page.body) ?: throw DriverFailureException("empty-reading")
         val out = LinkedHashMap<String, String>()
         out["vendor"] = "zte"
         out["httpStatus"] = page.status.toString()
@@ -428,7 +450,9 @@ class CpeTelemetryHandler(
         val authed = s.cookie("SESSIONID") != null || s.cookie("ubnt_runtime") != null || login.status in 300..399
         if (!authed || login.body.contains("Invalid credentials", true)) throw DriverFailureException("auth-failed")
         val st = s.request("GET", "/index.cgi?uri=/status.cgi")
-        if (st.status == 401) throw DriverFailureException("auth-failed")
+        // E.3-B.1: HTTP 5xx/404 status pages previously parsed as empty
+        // successes (vendor/httpStatus only) — a false measurement.
+        requireSuccessStatus(st.status)
         fun jsonStr(key: String): String? = Regex("(?i)\"$key\"\\s*:\\s*\"([^\"]+)\"").find(st.body)?.groupValues?.get(1)
         fun jsonNum(key: String): String? = Regex("(?i)\"$key\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)").find(st.body)?.groupValues?.get(1)
         val out = LinkedHashMap<String, String>()
@@ -440,6 +464,7 @@ class CpeTelemetryHandler(
         (jsonStr("fwVersion") ?: jsonStr("firmwareVersion"))?.let { out["firmware"] = it }
         jsonNum("uptime")?.let { out["uptime"] = it }
         parseSignalDbm(st.body)?.let { out["signalDbm"] = it.toString() }
+        requireGenuineReading(out, "ssid", "ccq", "txCcq", "firmware", "uptime", "signalDbm")
         return out
     }
 
@@ -452,7 +477,7 @@ class CpeTelemetryHandler(
         }
         val rnd = (System.currentTimeMillis() % 100_000).toString()
         val st = s.request("GET", "/goform/getStatus?random=$rnd")
-        if (st.status == 401) throw DriverFailureException("auth-failed")
+        requireSuccessStatus(st.status)
         // Whitelist ONLY: wifiPwd/wifiPwd_5G are deliberately never extracted.
         val wifi = runCatching { s.request("GET", "/goform/getWifi?random=$rnd&modules=wifiBasicCfg") }.getOrNull()
         fun wifiStr(key: String): String? =
@@ -468,6 +493,7 @@ class CpeTelemetryHandler(
         wifiStr("wifiSecurityMode")?.let { out["security"] = it }
         wifiStr("wifiSecurityMode_5G")?.let { out["security5g"] = it }
         parseSignalDbm(st.body)?.let { out["signalDbm"] = it.toString() }
+        requireGenuineReading(out, "ssid", "ssid5g", "signalDbm", "wifiEnabled", "wifiEn5G", "wifiSecurityMode", "security5g")
         return out
     }
 
@@ -479,11 +505,13 @@ class CpeTelemetryHandler(
         if (st.status == 401 || (st.body.contains("password", true) && stok == null && !st.body.contains("Uptime", true))) {
             throw DriverFailureException("auth-failed")
         }
+        requireSuccessStatus(st.status)
         val out = LinkedHashMap<String, String>()
         out["vendor"] = "tplink-legacy"
         Regex("(?i)Uptime[^0-9A-Za-z]{0,20}([0-9][^<]{0,40})").find(st.body)?.groupValues?.get(1)?.trim()?.let { out["uptime"] = it }
         out["httpStatus"] = st.status.toString()
         parseSignalDbm(st.body)?.let { out["signalDbm"] = it.toString() }
+        requireGenuineReading(out, "uptime", "signalDbm")
         return out
     }
 
@@ -526,6 +554,8 @@ class CpeTelemetryHandler(
                     val identity = RouterOsWire.execute(input, output, listOf("/system/identity/print"))
                     identity.firstOrNull { it.type == "!re" }?.attrs?.get("name")?.let { out["identity"] = it }
                 }
+                // E.3-B.1: zero rows (and no identity) is not a measurement.
+                if (rows.isEmpty() && out["identity"] == null) throw DriverFailureException("empty-reading")
                 return out
             } catch (e: DriverFailureException) {
                 throw e

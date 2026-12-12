@@ -159,6 +159,8 @@ class NocPhase7C2E3BTest {
         var failMode: Boolean
             get() = cpeHttp.dropResponses
             set(v) { cpeHttp.dropResponses = v; ontHttp.dropResponses = v }
+        /** E.3-B.1: devices answer HTTP 500 pages (not dropped connections). */
+        @Volatile var http500Mode = false
         val broker = RelayBroker(BrokerConfig(bindHost = "127.0.0.1", port = 0, adminToken = "test-admin-token", auditSink = {}))
         val httpPort: Int = broker.start()
         val http = HttpClient.newHttpClient()
@@ -172,6 +174,7 @@ class NocPhase7C2E3BTest {
         init {
             cpeHttp.handler = { method, path, _ ->
                 when {
+                    http500Mode && path.startsWith("/index.cgi") -> Triple(500, emptyMap(), "boom")
                     method == "POST" && path == "/login.cgi" ->
                         Triple(200, mapOf("Set-Cookie" to "SESSIONID=fixture-session"), "ok")
                     method == "GET" && path.startsWith("/index.cgi") ->
@@ -181,6 +184,7 @@ class NocPhase7C2E3BTest {
             }
             ontHttp.handler = { method, path, _ ->
                 when {
+                    http500Mode && path == "/html/amp/opticinfo/opticinfo.asp" -> Triple(500, emptyMap(), "boom")
                     method == "GET" && path == "/asp/GetRandCount.asp" ->
                         Triple(200, emptyMap(), """<input name="onttoken" value="0123456789abcdef"/>""")
                     method == "POST" && path == "/login.cgi" ->
@@ -405,5 +409,51 @@ class NocPhase7C2E3BTest {
         assertEquals("no raw fallback sockets", 0, counting.socketOpens.get())
         assertEquals("no LAN fallback probing", 0, counting.tcpCalls.get())
         e.failMode = false
+    }
+
+    @Test
+    fun http500PagesDoNotRenewFreshnessOrCreateSamples() = runBlocking {
+        val e = env(); val repo = newRepo()
+        val sub = seed(repo)
+        val counting = CountingTransport(DirectDeviceTransport())
+        val coord = e.coordinator(repo, counting)
+        val ok = coord.triggerCoordinatorSweep("lab-co")
+        assertTrue("first sweep succeeds: $ok", ok.isSuccess)
+        withTimeout(12_000) {
+            repo.observeLiveSnapshot().first { snap ->
+                snap.nodes.firstOrNull { it.id == "node-cpe-e3b" }?.telemetrySource == TelemetrySource.REMOTE_GATEWAY_RO
+            }
+        }
+        val before = analytics(repo, sub)
+        assertEquals(1, before.opticalReadings.size)
+        val ontBefore = before.opticalReadings.single()
+
+        // Devices now serve HTTP 500 error pages (gateway must reject, app
+        // must not renew freshness or fabricate a new sample).
+        e.http500Mode = true
+        val failed = coord.triggerCoordinatorSweep("lab-co")
+        assertTrue("second sweep handled: $failed", failed.isSuccess)
+
+        val snap = withTimeout(12_000) {
+            repo.observeLiveSnapshot().first { s ->
+                s.nodes.firstOrNull { it.id == "node-cpe-e3b" }?.telemetryQuality?.name == "MISSING_INTERIM"
+            }
+        }
+        val data = SubscriberAnalyticsEngine.resolve(snap, sub)
+        // Last genuine values + original optical sample preserved verbatim.
+        assertEquals(-58, data.latestSignalDbm)
+        assertEquals(92, data.latestCcqPercent)
+        assertEquals(1, data.opticalReadings.size)
+        assertEquals(ontBefore.timestampMillis, data.opticalReadings.single().timestampMillis)
+        assertEquals(-22.5, data.opticalReadings.single().rxPowerDbm, 0.001)
+        assertEquals(DataFreshness.STALE, data.linkedOnu?.freshness)
+        assertEquals(SubscriberAnalyticsEngine.RemoteLinkState.FAILING, data.remoteLinkState)
+        assertTrue(
+            "http-500 failure detail: ${data.remoteFailureDetail}",
+            (data.remoteFailureDetail ?: "").contains("http-500")
+        )
+        assertEquals("no raw fallback sockets", 0, counting.socketOpens.get())
+        assertEquals("no LAN fallback probing", 0, counting.tcpCalls.get())
+        e.http500Mode = false
     }
 }
