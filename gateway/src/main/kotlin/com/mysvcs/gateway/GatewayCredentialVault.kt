@@ -377,4 +377,29 @@ class VaultCredentialProviders(
     fun deviceCredentialProvider(protocol: String): (String) -> DeviceCredential? = { deviceId ->
         open(deviceId, protocol)?.let { DeviceCredential(it.username, it.secret) }
     }
+
+    /**
+     * SNMPv3 credential provider (protocol scope "snmpv3"). Vault secret format:
+     * "authPassword" (authNoPriv) or "authPassword:privPassword" (authPriv) —
+     * split on the FIRST ':' (passwords containing ':' are unsupported in the
+     * combined form). The vault username is the USM username. No fallback of
+     * any kind: a missing/malformed entry resolves to null.
+     */
+    fun snmpV3CredentialProvider(): (String) -> SnmpV3Credential? = { deviceId ->
+        val cred = open(deviceId, "snmpv3")
+        if (cred == null || cred.username.isBlank()) {
+            cred?.wipe()
+            null
+        } else {
+            try {
+                val secretStr = String(cred.secret)
+                val sep = secretStr.indexOf(':')
+                val auth = if (sep < 0) secretStr else secretStr.substring(0, sep)
+                val priv = if (sep < 0) "" else secretStr.substring(sep + 1)
+                if (auth.isEmpty()) null else SnmpV3Credential(cred.username, auth.toCharArray(), priv.toCharArray())
+            } finally {
+                cred.wipe()
+            }
+        }
+    }
 }

@@ -693,3 +693,44 @@ was found; everything below is fixture-proven. No new protocols.
   (Windows relies on ACLs/EFS operator-side); rotation crash window is
   detectable+recoverable via `.bak`, not transactional; no live-device
   verification (fixtures only).
+
+### 19. Phase 7C.2-D.4-C.1 — SNMPv3 USM read transport (GET/WALK)
+
+Status: **implemented and tested** (`GatewaySnmpV3.kt`, `GatewaySnmpV3Test` 12/12;
+no live device verification). SNMPv3 is an explicit per-deployment profile:
+when configured, the v3 handlers are registered **instead of** v2c (no
+downgrade fallback anywhere), and noAuth profiles fail closed.
+
+- **USM discovery per operation**: empty-engineId discovery learns
+  engineId/boots/time; responses must carry the discovered engineId, a
+  **non-decreasing** boots/time (older values → `stale-engine-time`), and the
+  exact request msgId (`response-id-mismatch`). Report PDUs surface as
+  `usm-report` (diagnostic codes only; never messages/secrets).
+- **Authentication**: SHA1 (12-byte authParam) or SHA-256 (24-byte, RFC7860)
+  selected by `--snmp3-sha256`/provider config. Response MAC is verified in
+  constant time **before** the privacy-flag check; wrong passwords →
+  `auth-failed`. AES-128-CFB privacy with a SecureRandom salt (the Android
+  reference's `nanoTime` salt practice was not carried over), full 32-bit
+  boots/time IVs, and a hard downgrade rule: a plaintext or unexpectedly
+  encrypted response to the configured profile →
+  `security-level-mismatch`, even with a valid MAC.
+- **Authorization before network**: per-device OID allowlist prefixes
+  (`--snmp3-oid-allowlist-env` `dev=prefix|prefix;dev2=prefix`, or the vault
+  scope) are checked **before** credentials are resolved and before any
+  packet is sent; a device with no allowlist is entirely denied
+  (`oid-not-allowed`, zero packets — tested). GET/WALK semantics mirror the
+  v2c handler's output shape and deadline/cancellation behavior; there is
+  **no SET** (client builder refuses non-GET/GETNEXT tags).
+- **Credentials**: vault scope `snmpv3` (username = USM user; secret format
+  `authPassword` or `authPassword:privPassword`) via
+  `VaultCredentialProviders.snmpV3CredentialProvider()` — authorized from the
+  live policy before the vault is opened (B.1 property), no fallback; or the
+  global env profile (`--snmp3 --snmp3-user --snmp3-auth-pass-env
+  [--snmp3-priv-pass-env] [--snmp3-sha256]`). Credentials are wiped after use.
+- **Interop honesty**: the fixture shares the codec's key localization, so
+  SHA-256/AES interop with third-party agents is unverified; DES privacy and
+  SHA-224/SHA-384/SHA-512 auth are not implemented (AES/SHA1/SHA256 only).
+
+Suite after C.1: gateway 92 tests (12 new), relay-server 30 — all passing
+(1 POSIX-permission skip on Windows).
+

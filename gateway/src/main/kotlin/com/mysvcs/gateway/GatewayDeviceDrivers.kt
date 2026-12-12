@@ -594,10 +594,23 @@ object GatewayDeviceDrivers {
         routerOsSslContext: SSLContext? = null,
         snmpTransport: SnmpUdpTransport = DatagramSnmpTransport(),
         snmpIoTimeoutMs: Long = 2_000L,
-        routerOsIoTimeoutMs: Int = 4_000
+        routerOsIoTimeoutMs: Int = 4_000,
+        // 7C.2-D.4-C.1: when a v3 credential provider is supplied, SNMPv3 handlers
+        // are registered INSTEAD of v2c (explicit version selection — v2c is never
+        // used as a downgrade fallback for v3-profiled deployments).
+        snmpV3CredentialProvider: ((deviceId: String) -> SnmpV3Credential?)? = null,
+        snmpV3OidAllowlists: Map<String, List<String>> = emptyMap(),
+        snmpV3UseSha256: Boolean = false
     ): Map<OperationType, OperationHandler> {
         val out = mutableMapOf<OperationType, OperationHandler>()
-        if (snmpCommunityProvider != null) {
+        if (snmpV3CredentialProvider != null) {
+            val snmp3 = SnmpV3ReadHandler(
+                resolver, snmpV3CredentialProvider, snmpV3OidAllowlists,
+                snmpTransport, snmpIoTimeoutMs, snmpV3UseSha256
+            )
+            out[OperationType.SNMP_GET] = snmp3
+            out[OperationType.SNMP_WALK] = snmp3
+        } else if (snmpCommunityProvider != null) {
             val snmp = SnmpReadHandler(resolver, snmpCommunityProvider, snmpTransport, snmpIoTimeoutMs)
             out[OperationType.SNMP_GET] = snmp
             out[OperationType.SNMP_WALK] = snmp
