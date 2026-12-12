@@ -734,3 +734,52 @@ downgrade fallback anywhere), and noAuth profiles fail closed.
 Suite after C.1: gateway 92 tests (12 new), relay-server 30 — all passing
 (1 POSIX-permission skip on Windows).
 
+### 20. Phase 7C.2-D.4-C.2 — RouterOS REST (HTTPS GET) read transport
+
+Status: **implemented and tested** (`GatewayRouterOsRest.kt`,
+`GatewayRouterOsRestTest` 14/14; no live device verification). REST is a
+**separate operation** (`routeros_rest_read`) and handler — the binary API
+handler, SNMPv2c/v3, SSH and CPE/ONT drivers are untouched, and there is no
+automatic fallback between REST and binary in either direction (REST is
+registered only with explicit `--routeros-rest` enablement).
+
+- **HTTPS only, verified**: connections use a verified SSLContext with HTTPS
+  endpoint identification (hostname/IP SAN) and SNI, same posture as the
+  RouterOS binary TLS path (B.2). A trusted certificate issued for the wrong
+  host is rejected at handshake (`connect-failed`); an IP-SAN certificate is
+  accepted (both fixture-tested with real keytool certificates). Plain HTTP
+  is not an option at this layer.
+- **GET only**: the handler constructs nothing but `GET` requests with Basic
+  auth and `Accept: application/json` (mirroring the Android REST channel).
+  Write verbs are unrepresentable; **redirects are refused**
+  (`redirect-rejected`, never followed — fixture-verified single request).
+  401/403 → `auth-failed`, other non-2xx → `http-error`, a 2xx error payload
+  → `device-error`.
+- **Explicit endpoint allowlists**: per-device `/rest/...` prefixes
+  (`--routeros-rest-allowlist-env`, `dev=/rest/system|/rest/ppp/active`)
+  are authorized **before** credentials resolve and before any packet is
+  sent; a device with no entry is entirely denied (`endpoint-not-allowed`,
+  zero connections — tested). Matching is at segment boundaries with
+  traversal/encoding shapes refused in both params validation and the
+  matcher. No allowlist is implied even though the app's read paths
+  (/rest/system/resource, /rest/system/identity, /rest/ppp/active,
+  /rest/interface, registration tables) are the expected contents.
+- **Credentials**: device-scoped vault scope `routeros-rest` via the
+  policy-checked providers (authorized from the live policy before the
+  vault opens; a miss never falls back to env), or the env RouterOS
+  user/pass when no vault is configured. Passwords are wiped after the
+  Basic header is built; credentials are never logged or returned.
+- **Deadlines/cancellation**: one propagated deadline bounds
+  connect+request+read through the deadline-sliced HTTP session shared
+  with the CPE drivers; revocation/policy-shrink cancellation behaves
+  exactly as for the other handlers (silent-server fixture bounded).
+- **Output**: RouterOS JSON (array or single object) flattened like the
+  binary handler (`rows`, single-row unprefixed, multi-row `idx.key`);
+  scalar fields only, 256-field per-row cap, nested values dropped.
+- The shared `GatewayHttpSession` gained a validated extra-headers
+  parameter (CR/LF injection refused); CPE/ONT behavior is unchanged.
+
+Suite after C.2: gateway 106 tests (14 new, 1 POSIX skip), relay-server 30 —
+all passing. The broker's closed op set gains `routeros_rest_read`
+(additive only).
+

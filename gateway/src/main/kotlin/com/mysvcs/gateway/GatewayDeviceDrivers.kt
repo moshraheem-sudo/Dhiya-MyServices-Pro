@@ -600,7 +600,14 @@ object GatewayDeviceDrivers {
         // used as a downgrade fallback for v3-profiled deployments).
         snmpV3CredentialProvider: ((deviceId: String) -> SnmpV3Credential?)? = null,
         snmpV3OidAllowlists: Map<String, List<String>> = emptyMap(),
-        snmpV3UseSha256: Boolean = false
+        snmpV3UseSha256: Boolean = false,
+        // 7C.2-D.4-C.2: RouterOS REST is a SEPARATE operation/handler, registered
+        // only when explicitly enabled (below). No fallback between REST and the
+        // binary API in either direction.
+        routerOsRestEnabled: Boolean = false,
+        routerOsRestUsernameProvider: ((deviceId: String) -> String)? = null,
+        routerOsRestPasswordProvider: ((deviceId: String) -> CharArray?)? = null,
+        routerOsRestEndpointAllowlists: Map<String, List<String>> = emptyMap()
     ): Map<OperationType, OperationHandler> {
         val out = mutableMapOf<OperationType, OperationHandler>()
         if (snmpV3CredentialProvider != null) {
@@ -620,6 +627,15 @@ object GatewayDeviceDrivers {
                 resolver, routerOsUsername, routerOsPasswordProvider,
                 ioTimeoutMs = routerOsIoTimeoutMs, sslContext = routerOsSslContext,
                 usernameProvider = routerOsUsernameProvider ?: { routerOsUsername }
+            )
+        }
+        if (routerOsRestEnabled && routerOsRestPasswordProvider != null && routerOsRestUsernameProvider != null) {
+            out[OperationType.ROUTEROS_REST_READ] = RouterOsRestReadHandler(
+                resolver = resolver,
+                usernameProvider = routerOsRestUsernameProvider,
+                passwordProvider = routerOsRestPasswordProvider,
+                endpointAllowlists = routerOsRestEndpointAllowlists,
+                sslContext = routerOsSslContext
             )
         }
         return out

@@ -23,6 +23,7 @@ import java.util.concurrent.TimeoutException
  */
 enum class OperationType(val wire: String) {
     ROUTEROS_READ("routeros_read"),
+    ROUTEROS_REST_READ("routeros_rest_read"),
     SNMP_GET("snmp_get"),
     SNMP_WALK("snmp_walk"),
     SSH_READ("ssh_read"),
@@ -56,6 +57,26 @@ sealed class OperationParams {
             path.contains("..") -> "routeros path traversal"
             path.any { it.code <= 0x20 || it.code == 0x7F } -> "routeros path controls"
             query != null && (query.length > 256 || query.any { it == '\n' || it == '\r' || it.code == 0x7F }) -> "routeros query"
+            else -> null
+        }
+    }
+
+    /**
+     * RouterOS REST read (7C.2-D.4-C.2). Distinct operation from the binary
+     * API: selecting it never falls back to binary (or vice versa). [path]
+     * must be a /rest/... collection path; the per-device endpoint allowlist
+     * in the handler is the authorization authority — this validation is the
+     * coarse shape check. Encoded traversal (%xx), fragments and backslashes
+     * are unrepresentable so allowlist matching cannot be bypassed by encoding.
+     */
+    data class RouterOsRestRead(val path: String, val query: String? = null) : OperationParams() {
+        override fun validate(): String? = when {
+            path.isBlank() || path.length > 256 -> "routeros-rest path length"
+            !path.startsWith("/rest/") || path == "/rest/" -> "routeros-rest path must be a /rest/ collection"
+            path.contains("..") || path.contains("//") || path.contains('\\') -> "routeros-rest path traversal"
+            path.contains('%') || path.contains('?') || path.contains('#') -> "routeros-rest path encoding"
+            path.any { it.code <= 0x20 || it.code == 0x7F } -> "routeros-rest path controls"
+            query != null && (query.length > 256 || query.any { it == '\n' || it == '\r' || it == '#' || it.code == 0x7F }) -> "routeros-rest query"
             else -> null
         }
     }
@@ -97,6 +118,7 @@ sealed class OperationParams {
     /** Expected params class for an operation type (contract pairing). */
     fun matchesType(type: OperationType): Boolean = when (type) {
         OperationType.ROUTEROS_READ -> this is RouterOsRead
+        OperationType.ROUTEROS_REST_READ -> this is RouterOsRestRead
         OperationType.SNMP_GET -> this is SnmpGet
         OperationType.SNMP_WALK -> this is SnmpWalk
         OperationType.SSH_READ -> this is SshRead
@@ -397,6 +419,10 @@ fun parseOperationRequestFrame(body: Map<String, Any?>): OperationRequest? {
     val paramsObj = GatewayJson.asObject(body["params"]) ?: return null
     val params: OperationParams = when (operation) {
         OperationType.ROUTEROS_READ -> OperationParams.RouterOsRead(
+            GatewayJson.str(paramsObj, "path") ?: return null,
+            GatewayJson.str(paramsObj, "query")
+        )
+        OperationType.ROUTEROS_REST_READ -> OperationParams.RouterOsRestRead(
             GatewayJson.str(paramsObj, "path") ?: return null,
             GatewayJson.str(paramsObj, "query")
         )

@@ -66,7 +66,7 @@ internal class GatewayHttpSession(
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 
-    fun request(method: String, path: String, formBody: String? = null): Response {
+    fun request(method: String, path: String, formBody: String? = null, headers: Map<String, String> = emptyMap()): Response {
         val remaining = deadlineMs - System.currentTimeMillis()
         if (remaining <= 0) throw DriverFailureException("timeout")
         val socket = try {
@@ -86,6 +86,13 @@ internal class GatewayHttpSession(
                 append("Host: $host:$port\r\n")
                 append("Connection: close\r\n")
                 append("User-Agent: MySvcsGateway-CPE-Reader/1.0\r\n")
+                // Internal callers only build these headers; CR/LF injection is refused here.
+                for ((name, value) in headers) {
+                    if (name.any { it == ':' || it.code <= 0x20 } || value.any { it == '\n' || it == '\r' }) {
+                        throw DriverFailureException("transport-failure")
+                    }
+                    append("$name: $value\r\n")
+                }
                 if (cookies.isNotEmpty()) append("Cookie: ${cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }}\r\n")
                 if (formBody != null) {
                     append("Content-Type: application/x-www-form-urlencoded\r\n")

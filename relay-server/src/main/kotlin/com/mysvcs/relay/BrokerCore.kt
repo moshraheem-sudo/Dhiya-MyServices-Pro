@@ -96,12 +96,13 @@ enum class DeviceProto { TCP, UDP, HTTP }
  *  The set is closed on purpose: there is no write operation to authorize. */
 object GatewayOperationTypes {
     const val ROUTEROS_READ = "routeros_read"
+    const val ROUTEROS_REST_READ = "routeros_rest_read"
     const val SNMP_GET = "snmp_get"
     const val SNMP_WALK = "snmp_walk"
     const val SSH_READ = "ssh_read"
     const val CPE_TELEMETRY_READ = "cpe_telemetry_read"
     const val ONT_OPTICAL_READ = "ont_optical_read"
-    val ALL: Set<String> = setOf(ROUTEROS_READ, SNMP_GET, SNMP_WALK, SSH_READ, CPE_TELEMETRY_READ, ONT_OPTICAL_READ)
+    val ALL: Set<String> = setOf(ROUTEROS_READ, ROUTEROS_REST_READ, SNMP_GET, SNMP_WALK, SSH_READ, CPE_TELEMETRY_READ, ONT_OPTICAL_READ)
     fun isKnown(op: String): Boolean = op in ALL
 }
 
