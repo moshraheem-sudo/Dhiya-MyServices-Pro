@@ -132,6 +132,10 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  // Phase 7C.2-E.2-A: end-to-end verification runs the REAL broker + gateway
+  // modules on the JVM test classpath (never packaged into the APK).
+  testImplementation(project(":gateway"))
+  testImplementation(project(":relay-server"))
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)

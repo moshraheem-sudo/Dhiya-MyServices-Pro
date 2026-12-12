@@ -874,3 +874,37 @@ Phone on-device verification still pending (no device connected).
   are untouched; the client is additive and currently uncalled by UI
   (engine/UI integration is a later phase).
 
+### 23. Phase 7C.2-E.2-A — End-to-end remote operation verification
+
+Status: **verified end-to-end, no mock broker** (`NocPhase7C2E2ATest` 8/8).
+Full chain in one JVM test process: real Android `RemoteOperationClient`
+→ real `RelayBroker` (`/pipe/operation`) → real `GatewayRuntime` over its
+authenticated WS link → real RouterOS binary / SNMPv2cv handlers →
+synthetic loopback device fixtures (RouterOS TCP agent, SNMP UDP agent)
+→ sanitized reading in the Android outcome. The gateway and relay modules
+are test-only classpath dependencies of the app tests (never packaged
+into the APK).
+
+Verified: RouterOS read (device login counted, tracker CONNECTED);
+SNMP GET (agent observed the fixture community, value returned);
+credential-looking device field (`password`) stripped at broker ingress so
+nothing sensitive reaches the Android reading; company isolation
+(other-company client → `Denied(company-mismatch)`, zero device contact);
+unauthorized device/operation denied before dispatch; correlated
+requestIds on every success; deadline → `Timeout` within bound;
+explicit cancel → gateway handler interrupted (`Failed(cancelled)`);
+revocation → next call `AuthFailed` with tracker UNAUTHORIZED.
+
+**Confirmed integration defect found and fixed (only fix this phase):**
+handler-level deadline expiry surfaces end-to-end as gateway
+`failed/detail=timeout` (driver timeout codes), which the Android client
+classified as generic `Failed`. `RemoteOperationClient` now maps
+`failed/timeout` to the accurate `Timeout` outcome. No other defects were
+confirmed; LAN functionality and subscriber interfaces untouched.
+
+Suite after E.2-A: app 134/134 (8 new), gateway 116/116 (1 POSIX skip),
+relay-server 30/30. Debug APK SHA-256
+`5a99aec23b9d57ee775734558430e71dff89d6a2d3623ba640b15dd642cca4a2`
+(Android changed by the mapping fix, hence rebuilt). On-device phone
+verification still pending (no device connected).
+

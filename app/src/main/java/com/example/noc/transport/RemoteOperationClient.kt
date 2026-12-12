@@ -245,9 +245,15 @@ class RemoteOperationClient(
             err == "timeout" -> RemoteOperationOutcome.Timeout(request.requestId)
             err == "duplicate-request" -> RemoteOperationOutcome.DuplicateRequest
             err == "operation-limit" -> RemoteOperationOutcome.Failed("operation-limit", request.requestId)
-            err == "failed" -> RemoteOperationOutcome.Failed(
-                json.optString("detail").ifBlank { "failed" }.take(64), request.requestId
-            )
+            err == "failed" -> {
+                val detail = json.optString("detail").ifBlank { "failed" }.take(64)
+                // Handler-level deadline expiry surfaces as failed/timeout (the
+                // drivers' fixed code) rather than the dispatcher's TimedOut
+                // result; both are the same accurate state for the caller.
+                // (Confirmed end-to-end in 7C.2-E.2-A.)
+                if (detail == "timeout") RemoteOperationOutcome.Timeout(request.requestId)
+                else RemoteOperationOutcome.Failed(detail, request.requestId)
+            }
             err == "protocol-error" -> RemoteOperationOutcome.ProtocolError("broker protocol-error", request.requestId)
             err == "interrupted" -> RemoteOperationOutcome.Failed("interrupted", request.requestId)
             err in INVALID_ERRORS -> RemoteOperationOutcome.InvalidRequest(err, request.requestId)
