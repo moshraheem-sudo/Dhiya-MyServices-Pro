@@ -265,7 +265,7 @@ class GatewayDriverTest {
 
     @Volatile private var currentPolicy: GatewayPolicy? = null
 
-    private fun rosHandler(passwordProvider: () -> CharArray, ioTimeoutMs: Int = 4_000) = RouterOsReadHandler(
+    private fun rosHandler(passwordProvider: (deviceId: String) -> CharArray?, ioTimeoutMs: Int = 4_000) = RouterOsReadHandler(
         resolver = DeviceEndpointResolver { id -> currentPolicy?.device(id) },
         username = "fixture-admin",
         passwordProvider = passwordProvider,

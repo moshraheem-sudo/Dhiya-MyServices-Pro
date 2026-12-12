@@ -302,7 +302,7 @@ class DatagramSnmpTransport : SnmpUdpTransport {
 /** SNMPv2c read-only GET/GETNEXT handler. Community is a read-only credential at the device. */
 class SnmpReadHandler(
     private val resolver: DeviceEndpointResolver,
-    private val communityProvider: () -> CharArray,
+    private val communityProvider: (deviceId: String) -> CharArray?,
     private val transport: SnmpUdpTransport = DatagramSnmpTransport(),
     private val ioTimeoutMs: Long = 2_000L
 ) : OperationHandler {
@@ -321,7 +321,7 @@ class SnmpReadHandler(
         val params = request.params
         val device = resolver.resolve(request.deviceId) ?: throw DriverFailureException("device-unresolved")
         if (!device.proto.equals("udp", ignoreCase = true)) throw DriverFailureException("device-proto-mismatch")
-        val communityChars = communityProvider()
+        val communityChars = communityProvider(request.deviceId) ?: throw DriverFailureException("unconfigured")
         val community: String = try {
             String(communityChars)
         } finally {
@@ -470,11 +470,12 @@ internal object RouterOsWire {
 class RouterOsReadHandler(
     private val resolver: DeviceEndpointResolver,
     private val username: String,
-    private val passwordProvider: () -> CharArray,
+    private val passwordProvider: (deviceId: String) -> CharArray?,
     private val ioTimeoutMs: Int = 4_000,
     private val connectTimeoutMs: Int = 3_500,
     private val sslContext: SSLContext? = null,
-    private val socketConnector: (host: String, port: Int, useTls: Boolean) -> Socket = { host, port, useTls -> defaultConnect(host, port, useTls, null, 3_500) }
+    private val socketConnector: (host: String, port: Int, useTls: Boolean) -> Socket = { host, port, useTls -> defaultConnect(host, port, useTls, null, 3_500) },
+    private val usernameProvider: (deviceId: String) -> String = { username }
 ) : OperationHandler {
 
     override fun execute(request: OperationRequest): Map<String, String> = execute(request, Long.MAX_VALUE)
@@ -484,8 +485,9 @@ class RouterOsReadHandler(
         val params = request.params as? OperationParams.RouterOsRead ?: throw DriverFailureException("params-mismatch")
         val device = resolver.resolve(request.deviceId) ?: throw DriverFailureException("device-unresolved")
         if (!device.proto.equals("tcp", ignoreCase = true)) throw DriverFailureException("device-proto-mismatch")
-        if (username.isBlank()) throw DriverFailureException("unconfigured")
-        val passwordChars = passwordProvider()
+        val effectiveUsername = usernameProvider(request.deviceId).trim()
+        if (effectiveUsername.isBlank()) throw DriverFailureException("unconfigured")
+        val passwordChars = passwordProvider(request.deviceId) ?: throw DriverFailureException("unconfigured")
         val password: String = try {
             String(passwordChars)
         } finally {
@@ -508,7 +510,7 @@ class RouterOsReadHandler(
             val output = sock.getOutputStream()
             try {
                 if (Thread.currentThread().isInterrupted) throw DriverFailureException("cancelled")
-                authenticate(input, output, username, password)
+                authenticate(input, output, effectiveUsername, password)
                 if (Thread.currentThread().isInterrupted) throw DriverFailureException("cancelled")
                 val command = if (params.path.endsWith("/print")) params.path else "${params.path}/print"
                 val words = mutableListOf(command)
@@ -572,9 +574,10 @@ class RouterOsReadHandler(
 object GatewayDeviceDrivers {
     fun readOnlyHandlers(
         resolver: DeviceEndpointResolver,
-        snmpCommunityProvider: (() -> CharArray)? = null,
+        snmpCommunityProvider: ((deviceId: String) -> CharArray?)? = null,
         routerOsUsername: String = "",
-        routerOsPasswordProvider: (() -> CharArray)? = null,
+        routerOsPasswordProvider: ((deviceId: String) -> CharArray?)? = null,
+        routerOsUsernameProvider: ((deviceId: String) -> String)? = null,
         routerOsSslContext: SSLContext? = null,
         snmpTransport: SnmpUdpTransport = DatagramSnmpTransport(),
         snmpIoTimeoutMs: Long = 2_000L,
@@ -586,10 +589,11 @@ object GatewayDeviceDrivers {
             out[OperationType.SNMP_GET] = snmp
             out[OperationType.SNMP_WALK] = snmp
         }
-        if (routerOsPasswordProvider != null && routerOsUsername.isNotBlank()) {
+        if (routerOsPasswordProvider != null && (routerOsUsername.isNotBlank() || routerOsUsernameProvider != null)) {
             out[OperationType.ROUTEROS_READ] = RouterOsReadHandler(
                 resolver, routerOsUsername, routerOsPasswordProvider,
-                ioTimeoutMs = routerOsIoTimeoutMs, sslContext = routerOsSslContext
+                ioTimeoutMs = routerOsIoTimeoutMs, sslContext = routerOsSslContext,
+                usernameProvider = routerOsUsernameProvider ?: { routerOsUsername }
             )
         }
         return out

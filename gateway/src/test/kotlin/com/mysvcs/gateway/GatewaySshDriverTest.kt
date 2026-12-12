@@ -327,7 +327,7 @@ class GatewaySshDriverTest {
         p: GatewayPolicy,
         pins: Map<String, String> = mapOf("dev-cpe" to server.fingerprint),
         commands: Map<String, String> = mapOf("device-uptime" to "uptime"),
-        passwordProvider: () -> CharArray = { "fixture-ssh-pass".toCharArray() },
+        passwordProvider: (deviceId: String) -> CharArray? = { "fixture-ssh-pass".toCharArray() },
         ioTimeoutMs: Long = 10_000L,
         maxOutputBytes: Int = 65_536
     ) = SshReadHandler(

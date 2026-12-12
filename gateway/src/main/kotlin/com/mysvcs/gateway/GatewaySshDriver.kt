@@ -252,7 +252,7 @@ fun sshHostKeyFingerprint(hostKeyBlob: ByteArray): String =
 class SshReadHandler(
     private val resolver: DeviceEndpointResolver,
     private val username: String,
-    private val passwordProvider: () -> CharArray,
+    private val passwordProvider: (deviceId: String) -> CharArray?,
     /** deviceId -> expected SSH host-key fingerprint ("SHA256:..."). Missing = fail-closed. */
     private val hostKeyPins: Map<String, String>,
     /** readingKey -> exact command. Validated at construction. */
@@ -261,11 +261,13 @@ class SshReadHandler(
     private val connectTimeoutMs: Int = 5_000,
     private val maxOutputBytes: Int = 65_536,
     private val socketConnector: (host: String, port: Int, timeoutMs: Int) -> Socket =
-        { host, port, timeout -> Socket().apply { connect(InetSocketAddress(host.trim(), port), timeout) } }
+        { host, port, timeout -> Socket().apply { connect(InetSocketAddress(host.trim(), port), timeout) } },
+    private val usernameProvider: (deviceId: String) -> String = { username }
 ) : OperationHandler {
 
     init {
-        require(username.isNotBlank()) { "ssh username required" }
+        // A blank fixed username is allowed when usernameProvider resolves per device (vault);
+        // execute() fails closed ("unconfigured") when the resolved username is blank.
         require(commandMap.keys.all { READING_KEY.matches(it) }) { "invalid reading key" }
         require(commandMap.values.all { validateCommand(it) == null }) { "invalid predefined command" }
         require(maxOutputBytes in 1..1_048_576) { "maxOutputBytes range" }
@@ -283,8 +285,9 @@ class SshReadHandler(
         // Strict pinning: unpinned device fails before connecting.
         val pin = hostKeyPins[device.deviceId]?.trim()?.takeIf { it.isNotBlank() }
             ?: throw DriverFailureException("host-key-unpinned")
-        if (username.isBlank()) throw DriverFailureException("unconfigured")
-        val passwordChars = passwordProvider()
+        val effectiveUsername = usernameProvider(device.deviceId).trim()
+        if (effectiveUsername.isBlank()) throw DriverFailureException("unconfigured")
+        val passwordChars = passwordProvider(device.deviceId) ?: throw DriverFailureException("unconfigured")
         val password: String = try {
             String(passwordChars)
         } finally {
@@ -307,7 +310,7 @@ class SshReadHandler(
                 val conn = SshConnection(sock, sock.getInputStream(), sock.getOutputStream(), deadline)
                 conn.handshakeVersion()
                 val sessionId = negotiateKeys(conn, pin)
-                authenticate(conn, password, sessionId)
+                authenticate(conn, effectiveUsername, password, sessionId)
                 val stdout = execReadOnly(conn, command)
                 val text = String(stdout, Charsets.UTF_8)
                 return linkedMapOf(
@@ -464,7 +467,7 @@ class SshReadHandler(
         }
     }
 
-    private fun authenticate(conn: SshConnection, password: String, @Suppress("UNUSED_PARAMETER") sessionId: ByteArray) {
+    private fun authenticate(conn: SshConnection, effectiveUsername: String, password: String, @Suppress("UNUSED_PARAMETER") sessionId: ByteArray) {
         conn.sendPacket(
             SshWire.payload(
                 byteArrayOf(5),
@@ -475,7 +478,7 @@ class SshReadHandler(
         conn.sendPacket(
             SshWire.payload(
                 byteArrayOf(50),
-                SshWire.string(username),
+                SshWire.string(effectiveUsername),
                 SshWire.string("ssh-connection"),
                 SshWire.string("password"),
                 SshWire.bool(false),
@@ -638,16 +641,18 @@ object GatewaySshDrivers {
     fun readOnlyHandler(
         resolver: DeviceEndpointResolver,
         username: String,
-        passwordProvider: (() -> CharArray)?,
+        passwordProvider: ((deviceId: String) -> CharArray?)?,
         hostKeyPins: Map<String, String>,
         commandMap: Map<String, String>,
         ioTimeoutMs: Long = 15_000L,
-        maxOutputBytes: Int = 65_536
+        maxOutputBytes: Int = 65_536,
+        usernameProvider: ((deviceId: String) -> String)? = null
     ): OperationHandler? {
-        if (passwordProvider == null || username.isBlank()) return null
+        if (passwordProvider == null || (username.isBlank() && usernameProvider == null)) return null
         return SshReadHandler(
             resolver, username, passwordProvider, hostKeyPins, commandMap,
-            ioTimeoutMs = ioTimeoutMs, maxOutputBytes = maxOutputBytes
+            ioTimeoutMs = ioTimeoutMs, maxOutputBytes = maxOutputBytes,
+            usernameProvider = usernameProvider ?: { username }
         )
     }
 }

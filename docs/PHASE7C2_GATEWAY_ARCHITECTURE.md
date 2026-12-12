@@ -571,3 +571,53 @@ No new protocols; all D.1–D.3 drivers preserved behind the strengthened gate.
   remaining budget; per-request deadline propagation into *future* handlers
   requires overriding the two-arg `execute`; gateway-host credential custody
   beyond env/file and live-device verification unchanged.
+
+## 17. Phase 7C.2-D.4-B.1 implementation status (gateway credential vault)
+
+`GatewayCredentialVault.kt` — encrypted credentials for the standalone gateway:
+
+- **Scoping:** every entry is keyed by exact `(companyId, siteId, deviceId,
+  protocol)`; the scope string is also the AES-GCM AAD, so ciphertext cannot
+  be transplanted across scopes (fixture-proven). Resolution is explicit-only:
+  a miss returns null and drivers fail closed as `unconfigured` — there is no
+  cross-device/cross-protocol/cross-scope fallback anywhere.
+- **Encryption & master key:** standard AES-256-GCM per entry (random 12-byte
+  IV, 128-bit tag); username+secret sealed as one JSON plaintext blob. The
+  32-byte master key is stored in a separate key file, AES-GCM-wrapped under a
+  PBKDF2-HMAC-SHA256 key (210k iterations, random salt) derived from a
+  passphrase read only from a named environment variable. Files are written
+  atomically (temp + move) with owner-only POSIX permissions where supported.
+- **Provisioning/rotation/deletion:** `gateway vault init|put|delete|list|rotate`
+  CLI — secrets/passphrases via `--secret-env`/`--pass-env`/`--new-pass-env`
+  only (never argv, never printed); `init` refuses to overwrite existing files;
+  `rotate` generates a fresh master key, re-seals every entry, and rewraps the
+  key file (optionally under a new passphrase); `list` shows scopes only.
+  **There is no export/get operation by design.**
+- **Driver integration:** providers became device-aware
+  (`(deviceId) -> CharArray?`, null = fail-closed) across SNMP/RouterOS/SSH,
+  with per-device `usernameProvider`s on RouterOS/SSH and split ONT (`ont`)
+  vs CPE (`cpe`) protocol providers (explicit selection, no cross-protocol
+  fallback). `VaultCredentialProviders` authorizes BEFORE resolving: company
+  and site come from the live broker-pushed policy (device must be present in
+  it), never from the request; unauthorized devices do not even reach
+  `vault.open` (counting-vault fixture). In `Main`, `--vault-file` +
+  `--vault-key-file` + `--vault-pass-env` select vault credentials with
+  precedence over env credentials for the same driver (never merged); a vault
+  that fails to load aborts startup fail-closed. Opened secrets are fresh
+  `CharArray` copies owned/wiped by callers.
+- **Verification:** `GatewayCredentialVaultTest` 8/8 — exact-scope roundtrip,
+  cross-scope misses, opened-copy mutation isolation, rotation (old passphrase
+  rejected, secrets intact, deletion works), tampered ciphertext fails closed,
+  transplanted ciphertext fails AAD, persisted files contain neither secret
+  nor username, wrong passphrase cannot unwrap, provider authorization-before-
+  resolution (vault open-count unchanged for unauthorized devices), and a real
+  SNMP GET against a loopback agent authenticated solely from the vault
+  (missing protocol credential => `unconfigured`, zero packets). CLI smoke:
+  init/put/list via `:gateway:run`. Suites: **gateway 68/68, relay-server
+  29/29**. No Android changes → no APK rebuild.
+- **Remaining gaps:** passphrase custody is operator/env responsibility (no OS
+  keystore integration for the standalone JVM gateway yet); vault file has no
+  multi-process locking (single gateway process assumed); per-entry usernames
+  are sealed with the secret (list shows scopes only by design); SSH host-key
+  pins remain env-configured (not vault entries); live-device verification
+  unchanged (fixtures only).

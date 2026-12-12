@@ -564,14 +564,18 @@ object GatewayCpeDrivers {
         cpeProfiles: Map<String, CpeProfile> = emptyMap(),
         credentialProvider: (deviceId: String) -> DeviceCredential?,
         sslContext: SSLContext? = null,
-        ioTimeoutMs: Long = 10_000L
+        ioTimeoutMs: Long = 10_000L,
+        // Explicit per-protocol selection (vault): when set, ONT/CPE credentials
+        // resolve ONLY their own protocol scope — no cross-protocol fallback.
+        ontCredentialProvider: ((deviceId: String) -> DeviceCredential?)? = null,
+        cpeCredentialProvider: ((deviceId: String) -> DeviceCredential?)? = null
     ): Map<OperationType, OperationHandler> {
         val out = mutableMapOf<OperationType, OperationHandler>()
         if (ontProfiles.isNotEmpty()) {
-            out[OperationType.ONT_OPTICAL_READ] = OntOpticalHandler(resolver, ontProfiles, credentialProvider, sslContext, ioTimeoutMs)
+            out[OperationType.ONT_OPTICAL_READ] = OntOpticalHandler(resolver, ontProfiles, ontCredentialProvider ?: credentialProvider, sslContext, ioTimeoutMs)
         }
         if (cpeProfiles.isNotEmpty()) {
-            out[OperationType.CPE_TELEMETRY_READ] = CpeTelemetryHandler(resolver, cpeProfiles, credentialProvider, sslContext, ioTimeoutMs)
+            out[OperationType.CPE_TELEMETRY_READ] = CpeTelemetryHandler(resolver, cpeProfiles, cpeCredentialProvider ?: credentialProvider, sslContext, ioTimeoutMs)
         }
         return out
     }
