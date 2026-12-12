@@ -203,7 +203,9 @@ sealed class OperationResult {
             "result" to resultWire, "operation" to operation.wire
         )
         is Failed -> GatewayJson.obj(
-            "op" to "operation-result", "requestId" to requestId, "result" to resultWire
+            // detail is the dispatcher's fixed-vocabulary code (e.g. "cancelled",
+            // driver failure codes, exception class names) — never payloads.
+            "op" to "operation-result", "requestId" to requestId, "result" to resultWire, "detail" to detail
         )
         is TimedOut -> GatewayJson.obj(
             "op" to "operation-result", "requestId" to requestId,
@@ -300,6 +302,12 @@ class OperationDispatcher(
 ) {
     private val seenNonces = ConcurrentHashMap<String, Long>() // nonce -> request expiry
     private val activeFutures = ConcurrentHashMap<Future<*>, Pair<String, OperationType>>()
+    /** 7C.2-E.1-A: requestId -> in-flight future, for broker/app cancellation. */
+    private val requestFutures = ConcurrentHashMap<String, Future<*>>()
+
+    /** Cancels one in-flight operation by requestId (broker operation-cancel). */
+    fun cancelRequest(requestId: String): Boolean =
+        requestFutures[requestId]?.cancel(true) ?: false
 
     /** Cancels every in-flight operation (revocation / policy invalidation / link loss).
      *  Interrupts handler threads; deadline-sliced drivers unwind and close sockets. */
@@ -372,6 +380,7 @@ class OperationDispatcher(
             if (request.expiresAtMs > realNow && request.expiresAtMs < opDeadline) opDeadline = request.expiresAtMs
             val future: Future<Map<String, String>> = executor.submit<Map<String, String>> { handler.execute(request, opDeadline) }
             activeFutures[future] = request.deviceId to request.operation
+            requestFutures[request.requestId] = future
             return try {
                 val reading = future.get(policy.opTimeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
                 OperationResult.Success(request.requestId, request.operation, reading, (clock() - started).coerceAtLeast(0L))
@@ -387,6 +396,7 @@ class OperationDispatcher(
                 }
                 OperationResult.Failed(request.requestId, detail)
             } finally {
+                requestFutures.remove(request.requestId, future)
                 activeFutures.remove(future)
             }
         } finally {

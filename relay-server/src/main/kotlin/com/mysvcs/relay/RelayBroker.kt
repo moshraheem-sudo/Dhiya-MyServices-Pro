@@ -292,7 +292,205 @@ class RelayBroker(val config: BrokerConfig) {
             }
             "/pipe/udp" -> pipeUdp(ex, gw, body)
             "/pipe/http" -> pipeHttp(ex, gw, body)
+            // Phase 7C.2-E.1-A: typed operation routing app -> broker -> gateway.
+            // These endpoints NEVER dial devices directly (no raw fallback).
+            "/pipe/operation" -> pipeOperation(ex, gw, body)
+            "/pipe/operation-cancel" -> pipeOperationCancel(ex, gw, body)
             else -> sendJson(ex, 404, errJson("not found"))
+        }
+    }
+
+    /**
+     * Phase 7C.2-E.1-A: submit one typed read-only operation to the connected
+     * independent gateway and await its correlated result.
+     *
+     * Authority is derived from the authenticated enrollment record — client
+     * supplied gatewayId/companyId/siteId may only MATCH it, never set it.
+     * Denials (unknown device/operation, policy expired, gateway offline or
+     * heartbeat-stale) happen before any frame is forwarded. The forwarded
+     * params are rebuilt field-by-field (allowlist), the reading is
+     * field-sanitized at gateway-result ingress, and a broker-side timeout
+     * sends `operation-cancel` to the gateway instead of waiting forever.
+     */
+    private fun pipeOperation(ex: HttpExchange, gw: GatewayRecord, body: Map<String, Any?>) {
+        val now = System.currentTimeMillis()
+        val deny = { code: Int, msg: String ->
+            audit.log(gw.gatewayId, gw.companyId, "operation-submit", JsonMini.str(body, "deviceId"), "denied", msg)
+            sendJson(ex, code, errJson(msg))
+        }
+        JsonMini.str(body, "gatewayId")?.let { if (it != gw.gatewayId) return deny(403, "gateway-mismatch") }
+        JsonMini.str(body, "companyId")?.let { if (it != gw.companyId) return deny(403, "company-mismatch") }
+        val operation = JsonMini.str(body, "operation")?.trim()?.lowercase()
+            ?: return sendJson(ex, 400, errJson("operation required"))
+        if (!GatewayOperationTypes.isKnown(operation)) return sendJson(ex, 400, errJson("unknown-operation"))
+        if (operation !in gw.allowedOps) return deny(403, "operation-not-allowed")
+        val deviceId = JsonMini.str(body, "deviceId")?.trim()?.takeIf { it.isNotBlank() }
+            ?: return sendJson(ex, 400, errJson("deviceId required"))
+        val device = gw.devices.firstOrNull { (it.deviceId.ifBlank { "${it.host}:${it.port}" }) == deviceId }
+            ?: return deny(403, "device-not-authorized")
+        if (device.ops.isNotEmpty() && operation !in device.ops) return deny(403, "operation-not-allowed")
+        val clientSite = JsonMini.str(body, "siteId")?.trim()
+        if (clientSite != null && gw.siteId.isNotBlank() && clientSite != gw.siteId) return deny(403, "site-mismatch")
+        if (clientSite != null && device.siteId.isNotBlank() && clientSite != device.siteId) return deny(403, "site-mismatch")
+        val effectiveSite = when {
+            gw.siteId.isNotBlank() -> gw.siteId
+            device.siteId.isNotBlank() -> device.siteId
+            else -> clientSite ?: ""
+        }
+        if (gw.isPolicyExpired(now)) return deny(403, "policy-expired")
+        if (!gatewayLinks.isLinked(gw.gatewayId)) {
+            audit.log(gw.gatewayId, gw.companyId, "operation-submit", deviceId, "denied", "gateway-offline")
+            return sendJson(ex, 503, errJson("gateway-offline"))
+        }
+        if (gw.lastHeartbeatMs <= 0L || now - gw.lastHeartbeatMs > config.staleAfterMs) {
+            audit.log(gw.gatewayId, gw.companyId, "operation-submit", deviceId, "denied", "gateway-stale")
+            return sendJson(ex, 503, errJson("gateway-stale"))
+        }
+        val paramsObj = JsonMini.asObject(body["params"])
+        val paramsJson = normalizedOperationParams(operation, paramsObj)
+            ?: return sendJson(ex, 400, errJson("bad params"))
+        val clientRequestId = JsonMini.str(body, "requestId") ?: JsonMini.str(body, "clientRequestId")
+        if (clientRequestId != null && !Regex("^[A-Za-z0-9._-]{1,128}$").matches(clientRequestId)) {
+            return sendJson(ex, 400, errJson("bad requestId"))
+        }
+        val requestId = clientRequestId ?: java.util.UUID.randomUUID().toString()
+        val requestedTimeout = if (body.containsKey("timeoutMs")) JsonMini.long(body, "timeoutMs") else null
+        if (requestedTimeout != null && requestedTimeout !in 100L..120_000L) return sendJson(ex, 400, errJson("bad timeoutMs"))
+        val effectiveTimeoutMs = minOf(requestedTimeout ?: gw.opTimeoutMs, gw.opTimeoutMs).coerceIn(100L, 60_000L)
+        val frame = JsonMini.objJson(
+            "op" to JsonMini.strField("operation-request"),
+            "requestId" to JsonMini.strField(requestId),
+            "nonce" to JsonMini.strField(java.util.UUID.randomUUID().toString()),
+            "gatewayId" to JsonMini.strField(gw.gatewayId),
+            "companyId" to JsonMini.strField(gw.companyId),
+            "siteId" to JsonMini.strField(effectiveSite),
+            "deviceId" to JsonMini.strField(deviceId),
+            "operation" to JsonMini.strField(operation),
+            "params" to paramsJson,
+            "issuedAtMs" to now.toString(),
+            "expiresAtMs" to (now + effectiveTimeoutMs).toString(),
+            "origin" to JsonMini.strField("app"),
+            "protocolVersion" to "1"
+        )
+        val submitted = when (val outcome = gatewayLinks.submitOperation(gw, frame, requestId, operation)) {
+            is OperationSubmitOutcome.Accepted -> outcome.pending
+            OperationSubmitOutcome.NoLink -> return sendJson(ex, 503, errJson("gateway-offline"))
+            OperationSubmitOutcome.Duplicate -> return sendJson(ex, 409, errJson("duplicate-request"))
+            OperationSubmitOutcome.LimitExceeded -> return sendJson(ex, 429, errJson("operation-limit"))
+        }
+        val result = try {
+            submitted.future.get(effectiveTimeoutMs + 1_500L, TimeUnit.MILLISECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            gatewayLinks.cancelOperation(gw.gatewayId, requestId)
+            audit.log(gw.gatewayId, gw.companyId, "operation-complete", requestId.take(64), "error", "timeout")
+            return sendJson(ex, 504, JsonMini.objJson(
+                "error" to JsonMini.strField("timeout"),
+                "requestId" to JsonMini.strField(requestId),
+                "operation" to JsonMini.strField(operation)
+            ))
+        } catch (e: InterruptedException) {
+            gatewayLinks.cancelOperation(gw.gatewayId, requestId)
+            Thread.currentThread().interrupt()
+            return sendJson(ex, 503, errJson("interrupted"))
+        }
+        val resultWire = result["result"] as? String ?: "failed"
+        val reading = (result["reading"] as? Map<*, *>)?.entries?.joinToString(",", "{", "}") {
+            "${JsonMini.strField(it.key.toString())}:${JsonMini.strField(it.value.toString())}"
+        } ?: "{}"
+        audit.log(gw.gatewayId, gw.companyId, "operation-complete", requestId.take(64), "ok", resultWire.take(32))
+        when {
+            resultWire == "ok" -> {
+                val respOp = result["operation"] as? String
+                if (respOp != null && respOp != operation) {
+                    return sendJson(ex, 502, errJson("protocol-error"))
+                }
+                sendJson(ex, 200, JsonMini.objJson(
+                    "requestId" to JsonMini.strField(requestId),
+                    "operation" to JsonMini.strField(operation),
+                    "result" to JsonMini.strField("ok"),
+                    "durationMs" to ((result["durationMs"] as? Number)?.toLong() ?: 0L).toString(),
+                    "reading" to reading
+                ))
+            }
+            resultWire.startsWith("denied") -> sendJson(ex, 403, JsonMini.objJson(
+                "error" to JsonMini.strField("denied"),
+                "reason" to JsonMini.strField((result["reason"] as? String) ?: resultWire.removePrefix("denied:")),
+                "requestId" to JsonMini.strField(requestId)
+            ))
+            resultWire == "handler-unavailable" -> sendJson(ex, 503, JsonMini.objJson(
+                "error" to JsonMini.strField("handler-unavailable"),
+                "requestId" to JsonMini.strField(requestId)
+            ))
+            resultWire == "timeout" -> sendJson(ex, 504, JsonMini.objJson(
+                "error" to JsonMini.strField("timeout"),
+                "requestId" to JsonMini.strField(requestId)
+            ))
+            else -> sendJson(ex, 502, JsonMini.objJson(
+                "error" to JsonMini.strField("failed"),
+                "detail" to JsonMini.strField((result["detail"] as? String) ?: "failed"),
+                "requestId" to JsonMini.strField(requestId)
+            ))
+        }
+    }
+
+    /** 7C.2-E.1-A: application-requested cancellation of one in-flight operation. */
+    private fun pipeOperationCancel(ex: HttpExchange, gw: GatewayRecord, body: Map<String, Any?>) {
+        JsonMini.str(body, "gatewayId")?.let {
+            if (it != gw.gatewayId) return sendJson(ex, 403, errJson("gateway-mismatch"))
+        }
+        val requestId = JsonMini.str(body, "requestId") ?: return sendJson(ex, 400, errJson("requestId required"))
+        if (gatewayLinks.cancelOperation(gw.gatewayId, requestId)) {
+            sendJson(ex, 200, JsonMini.objJson("cancelled" to "true", "requestId" to JsonMini.strField(requestId)))
+        } else {
+            sendJson(ex, 404, errJson("unknown-request"))
+        }
+    }
+
+    /** Rebuild forwarded params field-by-field (allowlist) with coarse shape
+     *  validation mirroring the gateway contract. null = bad params. Unknown
+     *  fields are DROPPED, never forwarded. */
+    private fun normalizedOperationParams(operation: String, params: Map<String, Any?>): String? {
+        fun strField(key: String): String? = (params[key] as? String)
+        fun pathOk(p: String): Boolean =
+            p.length in 1..256 && p.startsWith("/") && !p.startsWith("//") && !p.contains("..") &&
+                p.none { it.code <= 0x20 || it.code == 0x7F }
+        fun queryOk(q: String?): Boolean =
+            q == null || (q.length <= 256 && q.none { it == '\n' || it == '\r' || it == '#' || it.code == 0x7F })
+        return when (operation) {
+            GatewayOperationTypes.ROUTEROS_READ -> {
+                val path = strField("path") ?: return null
+                if (!pathOk(path) || !queryOk(strField("query"))) return null
+                JsonMini.objJson("path" to JsonMini.strField(path), "query" to JsonMini.strField(strField("query") ?: ""))
+            }
+            GatewayOperationTypes.ROUTEROS_REST_READ -> {
+                val path = strField("path") ?: return null
+                if (!pathOk(path) || !path.startsWith("/rest/") || path == "/rest/" || path.contains('%') || path.contains('\\') || path.contains('?') || path.contains('#') || !queryOk(strField("query"))) return null
+                JsonMini.objJson("path" to JsonMini.strField(path), "query" to JsonMini.strField(strField("query") ?: ""))
+            }
+            GatewayOperationTypes.SNMP_GET -> {
+                val oid = strField("oid") ?: return null
+                if (oid.length > 128 || !Regex("""^(\.\d+)+$""").matches(oid)) return null
+                JsonMini.objJson("oid" to JsonMini.strField(oid))
+            }
+            GatewayOperationTypes.SNMP_WALK -> {
+                val root = strField("rootOid") ?: return null
+                if (root.length > 128 || !Regex("""^(\.\d+)+$""").matches(root)) return null
+                val maxEntries = JsonMini.int(params, "maxEntries", 100)
+                if (maxEntries !in 1..1000) return null
+                JsonMini.objJson("rootOid" to JsonMini.strField(root), "maxEntries" to maxEntries.toString())
+            }
+            GatewayOperationTypes.SSH_READ -> {
+                val key = strField("readingKey") ?: return null
+                if (!Regex("^[a-z0-9][a-z0-9_-]{1,63}$").matches(key)) return null
+                JsonMini.objJson("readingKey" to JsonMini.strField(key))
+            }
+            GatewayOperationTypes.CPE_TELEMETRY_READ -> {
+                val section = strField("section") ?: "all"
+                if (!Regex("^[a-z0-9][a-z0-9_-]{1,63}$").matches(section)) return null
+                JsonMini.objJson("section" to JsonMini.strField(section))
+            }
+            GatewayOperationTypes.ONT_OPTICAL_READ -> "{}"
+            else -> null
         }
     }
 

@@ -295,8 +295,24 @@ class GatewayLink(
     fun close() { try { closeAction() } catch (_: Exception) { } }
 }
 
+/** Phase 7C.2-E.1-A: one in-flight typed operation awaiting its gateway result. */
+class PendingOperation(
+    val gatewayId: String,
+    val requestId: String,
+    val operation: String,
+    val future: java.util.concurrent.CompletableFuture<Map<String, Any?>>
+)
+
+sealed class OperationSubmitOutcome {
+    data class Accepted(val pending: PendingOperation) : OperationSubmitOutcome()
+    object NoLink : OperationSubmitOutcome()
+    object Duplicate : OperationSubmitOutcome()
+    object LimitExceeded : OperationSubmitOutcome()
+}
+
 class GatewayLinkRegistry(private val audit: AuditLog) {
     private val links = ConcurrentHashMap<String, GatewayLink>()
+    private val pending = ConcurrentHashMap<String, PendingOperation>()
 
     fun register(link: GatewayLink) {
         links.put(link.gatewayId, link)
@@ -305,7 +321,81 @@ class GatewayLinkRegistry(private val audit: AuditLog) {
 
     fun unregister(gatewayId: String) {
         links.remove(gatewayId)
+        failPendingForGateway(gatewayId, "gateway-disconnected")
     }
+
+    /**
+     * Phase 7C.2-E.1-A: register + forward one typed operation to its gateway.
+     * The future completes ONLY from that gateway's correlated
+     * `operation-result` frame (matched requestId + link identity), from
+     * link loss/revocation, or never (caller timeout path cancels). Typed
+     * operations travel exclusively over the authenticated gateway link —
+     * the broker never dials devices itself for them (no raw fallback).
+     */
+    fun submitOperation(rec: GatewayRecord, frameJson: String, requestId: String, operation: String): OperationSubmitOutcome {
+        val link = links[rec.gatewayId] ?: return OperationSubmitOutcome.NoLink
+        if (pending.containsKey(requestId)) return OperationSubmitOutcome.Duplicate
+        val inFlight = pending.values.count { it.gatewayId == rec.gatewayId }
+        if (inFlight >= rec.maxConcurrentOps.coerceIn(1, 16)) return OperationSubmitOutcome.LimitExceeded
+        val op = PendingOperation(rec.gatewayId, requestId, operation, java.util.concurrent.CompletableFuture())
+        if (pending.putIfAbsent(requestId, op) != null) return OperationSubmitOutcome.Duplicate
+        link.send(frameJson)
+        audit.log(rec.gatewayId, rec.companyId, "operation-submit", requestId.take(64), "ok", operation)
+        return OperationSubmitOutcome.Accepted(op)
+    }
+
+    /** Correlate a gateway `operation-result` frame to its pending request.
+     *  Frames from any other gateway, or with unknown ids, are ignored. The
+     *  reading is field-sanitized here, at broker ingress, before it can
+     *  reach an application client. Returns true when a pending op completed. */
+    fun completePending(gatewayId: String, body: Map<String, Any?>): Boolean {
+        val requestId = JsonMini.str(body, "requestId") ?: return false
+        val op = pending[requestId] ?: return false
+        if (op.gatewayId != gatewayId) return false // a gateway may only answer its own requests
+        if (!pending.remove(requestId, op)) return false
+        val result = JsonMini.str(body, "result") ?: "failed"
+        val sanitized = LinkedHashMap<String, Any?>()
+        sanitized["result"] = result
+        JsonMini.str(body, "operation")?.let { sanitized["operation"] = it }
+        JsonMini.str(body, "reason")?.let { sanitized["reason"] = it }
+        JsonMini.str(body, "detail")?.let { sanitized["detail"] = it.take(64) }
+        (body["durationMs"] as? Number)?.let { sanitized["durationMs"] = it.toLong() }
+        // The gateway frames embed `reading` as a JSON string (see
+        // OperationResult.toFrameJson); accept a real object too.
+        val readingRaw: Any? = when (val r = body["reading"]) {
+            is String -> try { JsonMini.parse(r) } catch (_: Exception) { null }
+            else -> r
+        }
+        sanitized["reading"] = sanitizeReading(op.operation, readingRaw)
+        op.future.complete(sanitized)
+        return true
+    }
+
+    /** Ask the gateway to cancel one in-flight operation (broker timeout or
+     *  application cancel request). The pending future still completes from
+     *  the gateway's own `failed/cancelled` result. */
+    fun cancelOperation(gatewayId: String, requestId: String): Boolean {
+        val op = pending[requestId] ?: return false
+        if (op.gatewayId != gatewayId) return false
+        val link = links[gatewayId] ?: return false
+        link.send(JsonMini.objJson(
+            "op" to JsonMini.strField("operation-cancel"),
+            "gatewayId" to JsonMini.strField(gatewayId),
+            "requestId" to JsonMini.strField(requestId)
+        ))
+        audit.log(gatewayId, null, "operation-cancel", requestId.take(64), "ok", op.operation)
+        return true
+    }
+
+    fun failPendingForGateway(gatewayId: String, detail: String) {
+        pending.values.filter { it.gatewayId == gatewayId }.forEach { op ->
+            if (pending.remove(op.requestId, op)) {
+                op.future.complete(mapOf("result" to "failed", "detail" to detail, "operation" to op.operation))
+            }
+        }
+    }
+
+    fun pendingCount(): Int = pending.size
 
     fun get(gatewayId: String): GatewayLink? = links[gatewayId]
 
@@ -315,6 +405,7 @@ class GatewayLinkRegistry(private val audit: AuditLog) {
     fun closeAll() {
         val snapshot = links.values.toList()
         links.clear()
+        pending.clear()
         snapshot.forEach { it.close() }
     }
 
@@ -328,6 +419,7 @@ class GatewayLinkRegistry(private val audit: AuditLog) {
 
     /** Terminal revoke: notify the gateway (fail closed there), then drop the link. */
     fun notifyRevoked(gatewayId: String, companyId: String?) {
+        failPendingForGateway(gatewayId, "gateway-revoked")
         val link = links.remove(gatewayId) ?: return
         link.send("{\"op\":\"revoke\",\"gatewayId\":${JsonMini.strField(gatewayId)}}")
         audit.log(gatewayId, companyId, "gateway-link", null, "ok", "revoked")
@@ -335,6 +427,33 @@ class GatewayLinkRegistry(private val audit: AuditLog) {
     }
 
     companion object {
+        /** Response-field allowlist (7C.2-E.1-A): broker-ingress sanitization of
+         *  gateway readings before they reach an application client. Keys must
+         *  match the reading-field shape (`rows`, `idx.key`, vendor fields) and
+         *  must not look credential-bearing; values are scalars only, capped. */
+        private val READING_KEY = Regex("""^(\d+\.)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$""")
+        private val SECRET_KEY_HINTS = listOf("password", "passwd", "secret", "token", "credential", "authorization", "cookie", "apikey", "api_key", "privatekey", "private_key")
+
+        fun sanitizeReading(operation: String, raw: Any?): Map<String, String> {
+            val obj = raw as? Map<*, *> ?: return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            for ((k, v) in obj) {
+                if (out.size >= 512) break
+                val key = k.toString()
+                if (!READING_KEY.matches(key)) continue
+                val lower = key.lowercase()
+                if (SECRET_KEY_HINTS.any { it in lower }) continue
+                val text = when (v) {
+                    is String -> v.take(8192)
+                    is Boolean -> v.toString()
+                    is Number -> v.toString()
+                    else -> continue // nested/null values never forwarded
+                }
+                out[key] = text
+            }
+            return out
+        }
+
         fun configFrame(rec: GatewayRecord): String {
             val devs = rec.devices.sortedWith(compareBy({ it.host.lowercase() }, { it.port }, { it.proto.name }))
                 .joinToString(",") { dev ->

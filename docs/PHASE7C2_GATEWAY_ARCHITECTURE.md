@@ -783,3 +783,53 @@ Suite after C.2: gateway 106 tests (14 new, 1 POSIX skip), relay-server 30 —
 all passing. The broker's closed op set gains `routeros_rest_read`
 (additive only).
 
+### 21. Phase 7C.2-E.1-A — Broker-to-gateway typed operation routing
+
+Status: **implemented and tested** (`/pipe/operation` + `/pipe/operation-cancel`
+in RelayBroker, pending-op correlation in `GatewayLinkRegistry`,
+`GatewayOperationRoutingTest` 10/10 end-to-end; no Android changes yet).
+
+Flow: an authenticated application client POSTs a typed operation to the
+broker; the broker authorizes it against the enrolled record, forwards one
+`operation-request` frame over the connected gateway's authenticated WS
+link, and returns the gateway's correlated `operation-result`. Typed
+operations **never** use the raw pipe channels and the broker never dials
+devices for them (no raw fallback, by construction).
+
+- **Authority from the record, not the client**: gatewayId/companyId/siteId
+  are derived from the authenticated enrollment; client-supplied values may
+  only match (mismatch → 403 `gateway-mismatch`/`company-mismatch`/
+  `site-mismatch`). Device must appear in the record's device list, the
+  operation in both the gateway policy and the device's op set; unknown
+  operations are rejected against the broker's closed set (400). Gateway
+  dispatcher re-authorizes everything independently (defense in depth).
+- **Liveness gates**: expired policy → 403 `policy-expired`; no live link →
+  503 `gateway-offline`; heartbeat older than the broker stale window →
+  503 `gateway-stale` (heartbeat-based, so app-pipe activity cannot mask a
+  dead gateway). Revoked gateways fail authentication outright, and any
+  in-flight pendings complete as `failed/gateway-revoked`.
+- **Correlation + deadlines**: broker-issued/validated requestId (duplicates
+  in flight → 409), fresh broker nonce per submission, per-gateway
+  concurrency cap from policy, effective timeout = min(client, policy)
+  stamped into issued/expires. Results are matched by requestId **and**
+  link identity — a gateway can only answer its own requests.
+- **Cancellation**: broker timeout or `POST /pipe/operation-cancel` sends
+  `operation-cancel`; the gateway now dispatches off its WS listener thread
+  (previously a blocking dispatch starved later frames, including cancels)
+  and `OperationDispatcher.cancelRequest` interrupts exactly that handler.
+  The gateway's `failed` frame now carries its fixed-vocabulary `detail`
+  (e.g. `cancelled`) so the outcome is visible end-to-end.
+- **Response-field allowlist**: forwarded params are rebuilt field-by-field
+  per operation (unknown fields dropped); result readings are sanitized at
+  broker ingress — reading-key shape allowlist, credential-looking keys
+  (`password`/`token`/`secret`/…) and non-scalars dropped, size/field caps —
+  before anything reaches the application client (fixture-verified: a
+  handler returning `password`/`auth_token` fields leaks neither).
+- **Result mapping**: ok→200 (filtered reading), denied→403+reason,
+  handler-unavailable→503, timeout→504, failed→502+detail, submitting-side
+  timeout→504 with cancel sent. Audit lines carry ids/outcomes only.
+
+Suite after E.1-A: gateway 116 tests (10 new, 1 POSIX skip), relay-server
+30 — all passing. The app-side client for `/pipe/operation` is a later
+phase (no Android changes here).
+

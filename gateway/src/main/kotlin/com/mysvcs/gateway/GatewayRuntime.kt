@@ -392,17 +392,31 @@ class GatewayRuntime(
                 if (result == ConfigApplyResult.APPLIED) cancelOpsNoLongerAuthorized()
                 notifyStatus(tracker.state)
             }
+            "operation-cancel" -> {
+                // 7C.2-E.1-A: broker/app cancellation of one in-flight operation.
+                // The dispatch unwinds and reports failed/cancelled on its own.
+                val reqId = GatewayJson.str(body, "requestId")
+                if (reqId != null) operationDispatcher.cancelRequest(reqId)
+            }
             "operation-request" -> {
-                val req = parseOperationRequestFrame(body)
-                val result: OperationResult = if (req == null) {
-                    OperationResult.Denied(GatewayJson.str(body, "requestId") ?: "-", DenyReason.INVALID_PARAMS, "malformed")
-                } else {
-                    dispatchOperation(req)
-                }
-                try {
-                    ws?.sendText(result.toFrameJson(), true)
-                } catch (_: Exception) {
-                }
+                // 7C.2-E.1-A: dispatch OFF the WS listener thread. handleFrame
+                // runs inside onText; blocking here would starve every later
+                // frame — including operation-cancel — until the policy
+                // timeout. Each request runs on its own daemon thread and
+                // replies when its dispatch completes.
+                val frameBody = body
+                Thread({
+                    val req = parseOperationRequestFrame(frameBody)
+                    val result: OperationResult = if (req == null) {
+                        OperationResult.Denied(GatewayJson.str(frameBody, "requestId") ?: "-", DenyReason.INVALID_PARAMS, "malformed")
+                    } else {
+                        dispatchOperation(req)
+                    }
+                    try {
+                        ws?.sendText(result.toFrameJson(), true)
+                    } catch (_: Exception) {
+                    }
+                }, "gateway-op-frame").apply { isDaemon = true }.start()
             }
             "revoke" -> {
                 operationDispatcher.cancelActive() // revocation: cancel before closing the link
