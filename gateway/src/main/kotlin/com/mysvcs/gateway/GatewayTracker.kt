@@ -40,7 +40,7 @@ data class GatewayConfigSnapshot(
     val opTimeoutMs: Long = 10_000L
 )
 
-enum class ConfigApplyResult { APPLIED, IGNORED_STALE_VERSION, REJECTED_COMPANY }
+enum class ConfigApplyResult { APPLIED, IGNORED_STALE_VERSION, REJECTED_COMPANY, REJECTED_IDENTITY }
 
 /**
  * Pure gateway link state machine (no I/O), mirroring the app's
@@ -50,6 +50,7 @@ enum class ConfigApplyResult { APPLIED, IGNORED_STALE_VERSION, REJECTED_COMPANY 
  */
 class GatewayLinkTracker(
     private val expectedCompanyId: String? = null,
+    private val expectedGatewayId: String? = null,
     private val staleAfterMs: Long = 45_000L,
     private val maxConfigAgeMs: Long = 30L * 60_000L
 ) {
@@ -102,12 +103,14 @@ class GatewayLinkTracker(
         state = derive(nowMs)
     }
 
-    /** Identity check from `hello-ok`: another company's gateway must fail closed. */
+    /** Identity check from `hello-ok`: another company's (or another gateway's)
+     *  identity must fail closed (7C.2-D.4-B.2 strict identity separation). */
     @Synchronized
     fun onHelloOk(nowMs: Long, gatewayId: String?, companyId: String?, expiresAtMs: Long) {
         if (terminal != null) return
         if (expiresAtMs > 0L) tokenExpiresAtMs = expiresAtMs
-        if (expectedCompanyId != null && companyId != null && companyId != expectedCompanyId) {
+        val identityMismatch = expectedGatewayId != null && gatewayId != null && gatewayId != expectedGatewayId
+        if (identityMismatch || (expectedCompanyId != null && companyId != null && companyId != expectedCompanyId)) {
             terminal = GatewayLinkState.CONFIG_REJECTED
             socketOpen = false
             state = GatewayLinkState.CONFIG_REJECTED
@@ -121,6 +124,12 @@ class GatewayLinkTracker(
         val current = config
         return when {
             terminal != null -> ConfigApplyResult.IGNORED_STALE_VERSION
+            expectedGatewayId != null && snapshot.gatewayId != expectedGatewayId -> {
+                terminal = GatewayLinkState.CONFIG_REJECTED
+                socketOpen = false
+                state = GatewayLinkState.CONFIG_REJECTED
+                ConfigApplyResult.REJECTED_IDENTITY
+            }
             expectedCompanyId != null && snapshot.companyId != expectedCompanyId -> {
                 terminal = GatewayLinkState.CONFIG_REJECTED
                 socketOpen = false

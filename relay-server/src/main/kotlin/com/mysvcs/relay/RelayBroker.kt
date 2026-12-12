@@ -441,9 +441,21 @@ class RelayBroker(val config: BrokerConfig) {
                     }), java.security.SecureRandom())
                 }.socketFactory
             } else SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
-            val s = factory.createSocket()
+            val s = factory.createSocket() as javax.net.ssl.SSLSocket
+            if (!config.insecureLabTlsToDevices) {
+                // Verified mode (7C.2-D.4-B.2): HTTPS endpoint identification + SNI.
+                // The trust-all lab mode above is loopback-only (enforced in Main)
+                // and deliberately skips endpoint identification.
+                val params = s.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                val trimmed = host.trim()
+                if (!trimmed.matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}")) && !trimmed.contains(':')) {
+                    params.serverNames = listOf(javax.net.ssl.SNIHostName(trimmed))
+                }
+                s.sslParameters = params
+            }
             s.connect(java.net.InetSocketAddress(InetAddress.getByName(host.trim()), port), config.tcpConnectTimeoutMs)
-            @Suppress("CAST_NEVER_NULL") (s as javax.net.ssl.SSLSocket).startHandshake()
+            s.startHandshake()
             s
         } else {
             val s = java.net.Socket()

@@ -225,7 +225,12 @@ internal class GatewayHttpSession(
             // Verified TLS: HTTPS endpoint identification (hostname/IP SAN checked).
             sock.sslParameters = SSLParameters().apply {
                 endpointIdentificationAlgorithm = "HTTPS"
-                serverNames = ctx.defaultSSLParameters.serverNames
+                // SNI for DNS names; IP literals rely on SAN matching instead.
+                serverNames = if (host.trim().matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}")) || host.contains(':')) {
+                    ctx.defaultSSLParameters.serverNames
+                } else {
+                    listOf(javax.net.ssl.SNIHostName(host.trim()))
+                }
                 cipherSuites = ctx.defaultSSLParameters.cipherSuites
                 protocols = ctx.defaultSSLParameters.protocols
             }

@@ -345,7 +345,7 @@ class SshReadHandler(
             return SshWire.payload(
                 byteArrayOf(20), cookie,
                 SshWire.nameList(listOf("diffie-hellman-group14-sha256")),
-                SshWire.nameList(listOf("rsa-sha2-256", "rsa-sha2-512", "ssh-rsa")),
+                SshWire.nameList(listOf("rsa-sha2-256", "rsa-sha2-512")),
                 SshWire.nameList(listOf("aes128-ctr")),
                 SshWire.nameList(listOf("aes128-ctr")),
                 SshWire.nameList(listOf("hmac-sha2-256")),
@@ -451,7 +451,8 @@ class SshReadHandler(
             val jca = when (sigAlgo) {
                 "rsa-sha2-256" -> "SHA256withRSA"
                 "rsa-sha2-512" -> "SHA512withRSA"
-                "ssh-rsa" -> "SHA1withRSA"
+                // 7C.2-D.4-B.2: "ssh-rsa" (SHA1withRSA) signatures are REJECTED —
+                // deprecated SHA-1. The "ssh-rsa" key blob format above is unchanged.
                 else -> throw DriverFailureException("host-key-type-unsupported")
             }
             val key = KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(n, e))
@@ -624,7 +625,7 @@ class SshReadHandler(
 
     companion object {
         private val READING_KEY = Regex("""^[a-z0-9][a-z0-9_-]{1,63}$""")
-        private val HOST_KEY_ALGOS = setOf("rsa-sha2-256", "rsa-sha2-512", "ssh-rsa")
+        private val HOST_KEY_ALGOS = setOf("rsa-sha2-256", "rsa-sha2-512")
         private val SHELL_META = charArrayOf(';', '&', '|', '>', '<', '$', '`', '\n', '\r')
 
         fun validateCommand(command: String): String? = when {

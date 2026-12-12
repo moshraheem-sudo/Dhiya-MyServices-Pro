@@ -621,3 +621,75 @@ No new protocols; all D.1–D.3 drivers preserved behind the strengthened gate.
   are sealed with the secret (list shows scopes only by design); SSH host-key
   pins remain env-configured (not vault entries); live-device verification
   unchanged (fixtures only).
+
+## 18. Phase 7C.2-D.4-B.2 implementation status (protocol security audit & hardening)
+
+Audit findings were verified against the code and fixed where a real gap
+was found; everything below is fixture-proven. No new protocols.
+
+- **TLS hostname verification (gap found & fixed):** RouterOS `defaultConnect`
+  previously created a raw `SSLSocket` with **no endpoint identification** —
+  chain-validated but hostname-blind. It now enforces HTTPS endpoint
+  identification (+ SNI for DNS names, `startHandshake`) like the CPE/ONT
+  client (which already enforced endpoint ID and now also sends SNI).
+  The broker's own device-HTTPS path (`httpGetOnce`) had the same gap in
+  verified mode and is fixed identically. New fixture: a *trusted* cert issued
+  for `wrong.example` is now rejected when connecting to 127.0.0.1, while a
+  cert with SAN `ip:127.0.0.1` completes the RouterOS read. The wss gateway
+  link relies on JDK HttpClient verification (verified default context).
+- **Insecure TLS restricted to loopback labs:** `--insecure-lab-tls`
+  (gateway) now refuses to start unless the broker host is loopback;
+  `--insecure-lab-tls-to-devices` (broker) refuses unless the broker binds
+  loopback. Trust-all contexts remain available only inside those explicit
+  lab modes (and in tests' injected lab contexts).
+- **Identity separation (gap found & fixed):** the link tracker verified
+  company but never gateway identity. It now takes `expectedGatewayId`:
+  a foreign gatewayId at `hello-ok` or in a config push terminates the link
+  as CONFIG_REJECTED (config path returns the new `REJECTED_IDENTITY`,
+  cancelling in-flight ops before socket close). Broker-side separation
+  (gateway-role 403 on all app pipes, gateway links accept only gateway
+  frames, dispatcher binds request gatewayId/company/site) was already in
+  place and re-verified by the existing suites.
+- **SSH hardening:** legacy `ssh-rsa`/SHA1 host-key *signatures* are now
+  rejected (`host-key-type-unsupported`) and removed from client proposals;
+  only rsa-sha2-256/512 signatures verify (the `ssh-rsa` key-blob format is
+  unchanged). Negotiation offers exactly one approved suite
+  (dh-group14-sha256 / aes128-ctr / hmac-sha2-256 / rsa-sha2 host keys) and
+  the peer must contain it — the client never speaks anything else, so no
+  downgrade path exists. Approved commands remain the construction-validated
+  predefined map only (single exec channel, no shell/PTY/forwarding).
+  Fixture: a SHA1-signing server is rejected with **zero** auth attempts.
+  *Library note (honest):* the zero-dependency minimal SSH subset was kept
+  rather than swapping to JSch in this phase — it implements exactly one
+  approved suite with strict pinning and signature verification, and a
+  library swap would expand scope and regression risk; JSch remains the
+  recorded option if broader interop (curve25519/ed25519/publickey) is ever
+  authorized. Unsupported by design: non-RSA host keys, publickey auth,
+  curve25519/ecdh kex.
+- **Cancellation on policy shrink:** the dispatcher tracks
+  `(deviceId, operation)` per in-flight future; `cancelActiveWhere` cancels
+  only ops the current policy no longer authorizes. The runtime invokes it
+  on every applied config and every tick (backstop), so an admin policy
+  update that removes a device or operation cancels the blocked read
+  immediately — fixture-proven live (policy update removing `routeros_read`
+  cancels the in-flight op with `Failed(cancelled)`).
+- **Vault permissions & crash-safe rotation:** `load` now refuses
+  group/other-accessible vault or key files where POSIX permissions exist
+  (best-effort skip on non-POSIX filesystems). Vault and key files carry a
+  shared `keyId` fingerprint of the master key; a mismatch (e.g. rotation
+  interrupted between the two writes) refuses load with recovery guidance
+  instead of silent data loss. CLI `rotate` snapshots the previous pair to
+  `.bak` files first, then writes vault-then-key; restoring the `.bak` pair
+  recovers the pre-rotation state (fixture-proven).
+- **Verification:** `GatewaySecurityHardeningTest` 11/11 (1 POSIX-permission
+  test assumption-skipped on Windows), SSH SHA1 test added to
+  `GatewaySshDriverTest`, relay loopback-gate test added. Suites:
+  **gateway 80 tests 0 failures (1 skipped), relay-server 30/30**. No Android
+  changes → no APK rebuild.
+- **Remaining risks (honest):** TLS trust still depends on the operator-
+  supplied PKCS12/default trust store contents; SNI is omitted for IP-literal
+  hosts (SAN matching applies); SSH custom subset lacks modern kex/host-key
+  types (see library note); vault permission enforcement is POSIX-only
+  (Windows relies on ACLs/EFS operator-side); rotation crash window is
+  detectable+recoverable via `.bak`, not transactional; no live-device
+  verification (fixtures only).

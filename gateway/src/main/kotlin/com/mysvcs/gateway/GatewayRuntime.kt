@@ -50,6 +50,7 @@ class GatewayRuntime(
 
     val tracker = GatewayLinkTracker(
         expectedCompanyId = config.expectedCompanyId,
+        expectedGatewayId = config.gatewayId?.takeIf { it.isNotBlank() },
         staleAfterMs = config.staleAfterMs,
         maxConfigAgeMs = config.maxConfigAgeMs
     )
@@ -66,6 +67,16 @@ class GatewayRuntime(
 
     /** Authorize + dispatch one typed read-only operation request. */
     fun dispatchOperation(request: OperationRequest): OperationResult = operationDispatcher.dispatch(request)
+
+    /** 7C.2-D.4-B.2: cancel in-flight operations whose device/operation the
+     *  currently pushed policy no longer authorizes (policy updated mid-flight). */
+    private fun cancelOpsNoLongerAuthorized() {
+        val policy = tracker.config?.toPolicy() ?: return
+        operationDispatcher.cancelActiveWhere { deviceId, operation ->
+            val device = policy.devices.firstOrNull { it.deviceId == deviceId }
+            device == null || operation !in policy.allowedOps || operation !in device.allowedOps
+        }
+    }
 
     /** Current broker-pushed authorization policy, or null before first config. */
     fun policySnapshot(): GatewayPolicy? = tracker.config?.toPolicy()
@@ -270,6 +281,7 @@ class GatewayRuntime(
             val nowMs = System.currentTimeMillis()
             val policyExpired = tracker.config?.let { it.policyExpiresAtMs > 0 && nowMs >= it.policyExpiresAtMs } == true
             if (!tracker.isUsable(nowMs) || policyExpired) operationDispatcher.cancelActive()
+            else cancelOpsNoLongerAuthorized() // policy shrank mid-flight (7C.2-D.4-B.2)
             notifyStatus(s)
             if (s == GatewayLinkState.UNAUTHORIZED && !tracker.isTerminal()) {
                 // Expiry-derived UNAUTHORIZED already set terminal in tracker; defensive close.
@@ -371,12 +383,13 @@ class GatewayRuntime(
             "config" -> {
                 val snapshot = parseConfigSnapshot(body) ?: return
                 val result = tracker.onConfigApplied(snapshot)
-                if (result == ConfigApplyResult.REJECTED_COMPANY) {
+                if (result == ConfigApplyResult.REJECTED_COMPANY || result == ConfigApplyResult.REJECTED_IDENTITY) {
                     operationDispatcher.cancelActive() // policy invalidation: cancel before closing
                     notifyStatus(GatewayLinkState.CONFIG_REJECTED)
                     closeSocket()
                     return
                 }
+                if (result == ConfigApplyResult.APPLIED) cancelOpsNoLongerAuthorized()
                 notifyStatus(tracker.state)
             }
             "operation-request" -> {

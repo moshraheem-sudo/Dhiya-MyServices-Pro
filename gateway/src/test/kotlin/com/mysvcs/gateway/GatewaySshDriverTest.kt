@@ -58,7 +58,7 @@ class GatewaySshDriverTest {
 
     // ------------------------------------------------------------- fixtures
 
-    private enum class Mode { NORMAL, EXIT1, TOOLARGE, HANG }
+    private enum class Mode { NORMAL, EXIT1, TOOLARGE, HANG, SHA1SIG }
 
     private inner class FixtureSshServer {
         val socket = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
@@ -131,10 +131,15 @@ class GatewaySshDriverTest {
                     SshWire.string(hostKeyBlob) + SshWire.mpint(e) + SshWire.mpint(f) + SshWire.mpint(k)
             )
             val privateKey = keyPair.private as RSAPrivateKey
-            val sig = Signature.getInstance("SHA256withRSA").apply {
+            // 7C.2-D.4-B.2 fixture mode: legacy SHA1 (ssh-rsa) signature must be rejected.
+            val sigAlg = if (mode == Mode.SHA1SIG) "SHA1withRSA" else "SHA256withRSA"
+            val sig = Signature.getInstance(sigAlg).apply {
                 initSign(privateKey); update(h)
             }.sign()
-            val sigBlob = SshWire.payload(SshWire.string("rsa-sha2-256"), SshWire.string(sig))
+            val sigBlob = SshWire.payload(
+                SshWire.string(if (mode == Mode.SHA1SIG) "ssh-rsa" else "rsa-sha2-256"),
+                SshWire.string(sig)
+            )
             peer.sendPacket(
                 SshWire.payload(
                     byteArrayOf(31), SshWire.string(hostKeyBlob), SshWire.mpint(f), SshWire.string(sigBlob)
@@ -417,6 +422,18 @@ class GatewaySshDriverTest {
         assertEquals("auth-failed", (result as OperationResult.Failed).detail)
         assertEquals(1, server.authAttempts.get())
         assertFalse(result.toString().contains("wrong-pass"))
+        assertEquals(0, server.execCommands.size)
+    }
+
+    @Test
+    fun sha1RsaSignatureRejectedBeforeAuthentication() {
+        server.mode = Mode.SHA1SIG
+        val p = policy()
+        val result = dispatcher(p, handler(p)).dispatch(request())
+
+        assertTrue("expected Failed got $result", result is OperationResult.Failed)
+        assertEquals("host-key-type-unsupported", (result as OperationResult.Failed).detail)
+        assertEquals("SHA1 signatures must never reach password authentication", 0, server.authAttempts.get())
         assertEquals(0, server.execCommands.size)
     }
 

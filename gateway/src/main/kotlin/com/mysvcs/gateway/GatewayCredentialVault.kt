@@ -3,6 +3,7 @@ package com.mysvcs.gateway
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
@@ -144,7 +145,9 @@ open class GatewayCredentialVault internal constructor(
     // ------------------------------------------------------------- persistence
 
     fun toJson(): String = buildString {
-        append("{\"version\":1,\"entries\":[")
+        // keyId binds this vault file to exactly one wrapped master key (7C.2-D.4-B.2):
+        // an interrupted rotation leaves a detectable mismatch instead of silent loss.
+        append("{\"version\":1,\"keyId\":\"").append(keyFingerprint(masterKey)).append("\",\"entries\":[")
         val list = entries.values.sortedBy { it.scope.mapKey() }
         list.forEachIndexed { i, e ->
             if (i > 0) append(',')
@@ -173,12 +176,42 @@ open class GatewayCredentialVault internal constructor(
             return GatewayCredentialVault(key, mutableMapOf())
         }
 
+        /** SHA-256 fingerprint (first 16 hex) identifying one master key. */
+        fun keyFingerprint(masterKey: ByteArray): String =
+            MessageDigest.getInstance("SHA-256").digest(masterKey).joinToString("") { "%02x".format(it) }.take(16)
+
+        /** Refuses world/group-accessible vault or key files where POSIX perms exist (7C.2-D.4-B.2). */
+        fun checkFilePermissions(file: File) {
+            val perms = try {
+                Files.getPosixFilePermissions(file.toPath())
+            } catch (_: UnsupportedOperationException) {
+                return // non-POSIX filesystem (e.g. Windows dev): best-effort only
+            } catch (_: Exception) {
+                return
+            }
+            val tooOpen = setOf(
+                java.nio.file.attribute.PosixFilePermission.GROUP_READ,
+                java.nio.file.attribute.PosixFilePermission.GROUP_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_READ,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE
+            )
+            require(perms.none { it in tooOpen }) {
+                "vault file ${file.name} permissions too permissive (owner-only 600 required)"
+            }
+        }
+
         /** Loads vault + unwraps the master key from [keyFile] using [passphrase]. */
         fun load(vaultFile: File, keyFile: File, passphrase: CharArray): GatewayCredentialVault {
+            checkFilePermissions(vaultFile)
+            checkFilePermissions(keyFile)
             val master = unwrapMasterKey(keyFile, passphrase)
             try {
                 val root = GatewayJson.asObject(GatewayJson.parse(vaultFile.readText()))
                     ?: throw IllegalArgumentException("bad vault file")
+                val vaultKeyId = GatewayJson.str(root, "keyId")
+                require(vaultKeyId == null || vaultKeyId == keyFingerprint(master)) {
+                    "vault/key mismatch: rotation may have been interrupted; restore the .bak pair"
+                }
                 val entries = mutableMapOf<String, SealedEntry>()
                 val raw = root["entries"] as? List<*> ?: throw IllegalArgumentException("bad vault entries")
                 for (item in raw) {
@@ -218,6 +251,7 @@ open class GatewayCredentialVault internal constructor(
                 return buildString {
                     append('{')
                     append("\"version\":1,")
+                    append("\"keyId\":\"").append(keyFingerprint(masterKey)).append("\",")
                     append("\"kdf\":\"").append(KDF_ALGO).append("\",")
                     append("\"iterations\":").append(KDF_ITERATIONS).append(',')
                     append("\"salt\":\"").append(b64(salt)).append("\",")
@@ -243,6 +277,8 @@ open class GatewayCredentialVault internal constructor(
             try {
                 val master = crypt(Cipher.DECRYPT_MODE, kek, iv, null, ct)
                 require(master.size == 32) { "bad master key length" }
+                val declaredKeyId = GatewayJson.str(o, "keyId")
+                require(declaredKeyId == null || declaredKeyId == keyFingerprint(master)) { "key file keyId mismatch" }
                 return master
             } finally {
                 kek.fill(0)

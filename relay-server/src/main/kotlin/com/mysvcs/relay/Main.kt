@@ -43,6 +43,11 @@ fun main(args: Array<String>) {
         insecureLabTlsToDevices = opts.containsKey("insecure-lab-tls-to-devices")
     )
 
+    // 7C.2-D.4-B.2: insecure device TLS is restricted to loopback-bound lab brokers.
+    if (config.insecureLabTlsToDevices && !isLoopbackHost(config.bindHost)) {
+        System.err.println("refusing --insecure-lab-tls-to-devices: bind host '${config.bindHost}' is not loopback (lab fixtures only)")
+        kotlin.system.exitProcess(2)
+    }
     val broker = RelayBroker(config)
     val port = broker.start()
     val scheme = if (config.tlsPkcs12Path != null) "https" else "http"
@@ -52,7 +57,7 @@ fun main(args: Array<String>) {
         println("WARNING: plain HTTP (development). Use --tls-p12 before exposing beyond loopback.")
     }
     if (config.insecureLabTlsToDevices) {
-        println("WARNING: --insecure-lab-tls-to-devices is ON (lab only): device HTTPS certificates are not verified.")
+        println("WARNING: --insecure-lab-tls-to-devices is ON (lab only, loopback-bound): device HTTPS certificates are not verified.")
     }
     val latch = CountDownLatch(1)
     Runtime.getRuntime().addShutdownHook(Thread {
@@ -61,6 +66,13 @@ fun main(args: Array<String>) {
         latch.countDown()
     })
     latch.await()
+}
+
+/** Loopback literals/names allowed for insecure-lab TLS contexts only. */
+internal fun isLoopbackHost(host: String?): Boolean {
+    if (host == null) return false
+    val h = host.trim().lowercase().removeSurrounding("[", "]")
+    return h == "localhost" || h == "127.0.0.1" || h == "::1" || h.startsWith("127.")
 }
 
 private fun parseArgs(args: Array<String>): Map<String, String> {

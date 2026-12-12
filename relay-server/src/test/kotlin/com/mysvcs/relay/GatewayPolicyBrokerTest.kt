@@ -237,6 +237,16 @@ class GatewayPolicyBrokerTest {
     }
 
     @Test
+    fun insecureTlsLoopbackGate() {
+        assertTrue(isLoopbackHost("127.0.0.1"))
+        assertTrue(isLoopbackHost("localhost"))
+        assertTrue(isLoopbackHost("::1"))
+        assertFalse(isLoopbackHost("0.0.0.0"))
+        assertFalse(isLoopbackHost("192.168.1.5"))
+        assertFalse(isLoopbackHost(null))
+    }
+
+    @Test
     fun adminStatusExposesPolicyState() {
         val (gatewayId, _, _) = enrollWithPolicy()
         val (code, body) = post("/admin/status", "{}", "test-admin-token") // GET-only endpoint: POST -> 405 expected below

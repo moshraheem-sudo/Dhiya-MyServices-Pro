@@ -559,14 +559,27 @@ class RouterOsReadHandler(
 
     companion object {
         fun defaultConnect(host: String, port: Int, useTls: Boolean, sslContext: SSLContext?, timeoutMs: Int): Socket {
-            val sock = if (useTls) {
-                (sslContext ?: SSLContext.getDefault()).socketFactory.createSocket()
-            } else {
-                Socket()
+            val trimmed = host.trim()
+            if (!useTls) {
+                return Socket().apply { connect(InetSocketAddress(trimmed, port), timeoutMs.coerceAtLeast(1)) }
             }
-            sock.connect(InetSocketAddress(host.trim(), port), timeoutMs.coerceAtLeast(1))
+            val ctx = sslContext ?: SSLContext.getDefault()
+            val sock = ctx.socketFactory.createSocket() as javax.net.ssl.SSLSocket
+            // Verified TLS (7C.2-D.4-B.2): HTTPS endpoint identification rejects
+            // certificates issued for a different host/IP; SNI set for DNS names.
+            val params = ctx.defaultSSLParameters
+            params.endpointIdentificationAlgorithm = "HTTPS"
+            if (!isIpLiteral(trimmed)) {
+                params.serverNames = listOf(javax.net.ssl.SNIHostName(trimmed))
+            }
+            sock.sslParameters = params
+            sock.connect(InetSocketAddress(trimmed, port), timeoutMs.coerceAtLeast(1))
+            sock.startHandshake()
             return sock
         }
+
+        private fun isIpLiteral(host: String): Boolean =
+            host.matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}")) || host.contains(':')
     }
 }
 

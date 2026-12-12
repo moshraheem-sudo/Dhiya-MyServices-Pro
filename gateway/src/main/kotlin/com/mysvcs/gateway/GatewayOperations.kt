@@ -277,12 +277,20 @@ class OperationDispatcher(
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val seenNonces = ConcurrentHashMap<String, Long>() // nonce -> request expiry
-    private val activeFutures = ConcurrentHashMap.newKeySet<Future<*>>()
+    private val activeFutures = ConcurrentHashMap<Future<*>, Pair<String, OperationType>>()
 
     /** Cancels every in-flight operation (revocation / policy invalidation / link loss).
      *  Interrupts handler threads; deadline-sliced drivers unwind and close sockets. */
     fun cancelActive() {
-        activeFutures.forEach { it.cancel(true) }
+        activeFutures.keys.forEach { it.cancel(true) }
+    }
+
+    /** 7C.2-D.4-B.2: cancels only in-flight operations matching [predicate]
+     *  (e.g. device/operation removed from the pushed policy mid-flight). */
+    fun cancelActiveWhere(predicate: (deviceId: String, operation: OperationType) -> Boolean) {
+        activeFutures.entries.forEach { (future, deviceAndOp) ->
+            if (predicate(deviceAndOp.first, deviceAndOp.second)) future.cancel(true)
+        }
     }
 
     fun activeCount(): Int = activeFutures.size
@@ -341,7 +349,7 @@ class OperationDispatcher(
             var opDeadline = realNow + policy.opTimeoutMs.coerceAtLeast(1L)
             if (request.expiresAtMs > realNow && request.expiresAtMs < opDeadline) opDeadline = request.expiresAtMs
             val future: Future<Map<String, String>> = executor.submit<Map<String, String>> { handler.execute(request, opDeadline) }
-            activeFutures.add(future)
+            activeFutures[future] = request.deviceId to request.operation
             return try {
                 val reading = future.get(policy.opTimeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
                 OperationResult.Success(request.requestId, request.operation, reading, (clock() - started).coerceAtLeast(0L))
