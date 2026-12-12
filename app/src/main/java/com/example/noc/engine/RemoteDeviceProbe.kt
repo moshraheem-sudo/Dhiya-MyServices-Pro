@@ -24,6 +24,10 @@ data class RemoteDeviceMapping(
     val siteId: String,
     /** Optional explicit gateway pin; the broker still selects by record. */
     val gatewayId: String? = null,
+    /** Phase 7C.2-E.3-B: explicit ONT record for optical persistence when
+     *  the operation is an ONT optical read. The coordinator only writes
+     *  the ONU whose company matches the node/company scope. */
+    val onuId: String? = null,
     val params: RemoteOperationParams
 ) {
     init {
@@ -124,7 +128,11 @@ fun remoteFailureOutcome(
         telemetryQuality = TelemetryQuality.MISSING_INTERIM,
         packetLossPct = node.packetLossPct,
         freshness = freshness,
-        consecutiveFailures = nextFailures
+        consecutiveFailures = nextFailures,
+        // Persisted last-error text: analytics/UI distinguish a remote
+        // gateway/auth failure from device reachability without inventing
+        // a measurement. Genuine field values above are preserved intact.
+        snmpProfileSummary = "Remote gateway probe failed: $summaryState"
     )
     val pt = TelemetryPoint(
         timestampMillis = now,

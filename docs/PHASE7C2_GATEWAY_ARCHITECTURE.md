@@ -998,3 +998,49 @@ relay-server 30/30. Debug APK SHA-256
 Remaining gaps: mappings have no settings UI yet (explicit config only);
 live (non-fixture) verification and on-device phone check outstanding.
 
+### 26. Phase 7C.2-E.3-B — Subscriber telemetry & analytics integration
+
+Status: **integrated and verified through the production path**
+(`NocPhase7C2E3BTest` 2/2). Remote CPE/ONT polls (E.3-A coordinator path)
+now feed the exact records subscriber screens/analytics already render:
+
+- **CPE**: genuine Ubiquiti readings (signal/CCQ/firmware/uptime) persist
+  onto the subscriber-bound CPE_ONT node and its telemetry points;
+  `SubscriberAnalyticsEngine` resolves them company-scoped (latest signal
+  -58 dBm, CCQ 92% in the fixture verification) for the existing wireless
+  card/chart. No tower/AP totals are substituted.
+- **ONT**: an explicit `RemoteDeviceMapping.onuId` makes a successful
+  Huawei optical read persist the mapped ONU (company-verified) plus an
+  `OpticalReadingSample` (source REMOTE_GATEWAY_RO, MEASURED) — the same
+  series the optical chart uses for LAN OLT polls. A reading without Rx
+  produces no sample (never fabricated).
+- **Failure honesty**: dropped-device polls persist DEGRADED/OFFLINE +
+  MISSING_INTERIM with the last genuine signal/CCQ/Rx preserved verbatim
+  (not zeroed, not re-measured), ONU freshness STALE with the last Rx kept
+  and the failure recorded in `lastDownReason`; the node summary carries
+  the persisted `Remote gateway probe failed: ...` detail. Zero raw/LAN
+  fallback sockets (counting transport), zero device contact on denial
+  paths from E.3-A unchanged.
+- **Status distinction**: analytics now carries `subscriptionStatus`
+  (subscriber record), `sessionStatus` (resolved PPPoE session, shared
+  resolver), `deviceReachability` (CPE/ONT node state) and
+  `remoteLinkState`/`remoteFailureDetail` (gateway poll outcome) as
+  separate fields — verified ACTIVE subscription + ACTIVE session
+  coexisting with OFFLINE reachability and FAILING remote link. The
+  wireless card gained reachability/remote-gateway rows; layout and all
+  other screens unchanged. Cross-company subscriber resolves to no CPE,
+  no optical readings, UNKNOWN reachability.
+
+Noted during verification (no production change): the gateway Ubiquiti
+handler treats an HTTP 500 status page as an empty-but-successful
+telemetry map (`httpStatus=500`, absent fields simply not extracted) —
+the app side preserves last values for absent fields, so no fabricated
+or zeroed readings result either way.
+
+Suite after E.3-B: app 151/151 (2 new), gateway 116/116 (1 POSIX skip),
+relay-server 30/30. Debug APK SHA-256
+`a29bf8b886921efcb58e43c2bc45ccd3af4213aea5446d98b6da651d495feb81`.
+Remaining gaps: live verification; CCQ/signal history charts depend on
+accumulated scoped points over time (latest-only until then, as labeled
+in the existing UI).
+

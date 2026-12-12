@@ -5,6 +5,7 @@ import com.example.data.model.Subscriber
 import com.example.noc.model.DataFreshness
 import com.example.noc.model.NocNode
 import com.example.noc.model.NocNodeRole
+import com.example.noc.model.NocNodeState
 import com.example.noc.model.NocSnapshot
 import com.example.noc.model.NocSubscriberBinding
 import com.example.noc.model.OnuDevice
@@ -54,6 +55,12 @@ object SubscriberAnalyticsEngine {
         val name: String?
     )
 
+    /** Phase 7C.2-E.3-B: keep subscription, session, device reachability
+     *  and remote gateway/auth outcomes distinct — none substitutes another. */
+    enum class DeviceReachability { ONLINE, DEGRADED, OFFLINE, UNKNOWN }
+
+    enum class RemoteLinkState { NOT_REMOTE, MEASURED, FAILING, UNKNOWN }
+
     data class SubscriberAnalyticsData(
         val companyId: String,
         val cpeNode: NocNode?,
@@ -71,6 +78,16 @@ object SubscriberAnalyticsEngine {
         val latestLatencyMs: Long?,
         val latestCcqPercent: Int?,
         val linkedOnu: OnuDevice?,
+        /** Subscriber.subscription (financial/account state) — never inferred from telemetry. */
+        val subscriptionStatus: String,
+        /** Resolved PPPoE session status, or null when no session is known. */
+        val sessionStatus: PppoeSessionStatus?,
+        /** CPE/ONT node reachability, distinct from session/subscription. */
+        val deviceReachability: DeviceReachability,
+        /** Remote gateway poll state for the linked CPE/ONT (LAN sources => NOT_REMOTE). */
+        val remoteLinkState: RemoteLinkState,
+        /** Persisted last remote failure detail (gateway/auth/transport), if failing. */
+        val remoteFailureDetail: String?,
         val opticalReadings: List<OpticalReadingSample>,
         val opticalFreshness: DataFreshness,
         val topologySegments: List<TopologySegment>
@@ -159,6 +176,35 @@ object SubscriberAnalyticsEngine {
                 }
         } ?: emptyList()
 
+        // --- E.3-B status distinction (derived only from persisted state) ---
+        val deviceReachability = when {
+            cpeNode != null -> when (cpeNode.state) {
+                NocNodeState.ONLINE -> DeviceReachability.ONLINE
+                NocNodeState.DEGRADED -> DeviceReachability.DEGRADED
+                NocNodeState.OFFLINE -> DeviceReachability.OFFLINE
+                else -> DeviceReachability.UNKNOWN
+            }
+            linkedOnu != null -> when {
+                linkedOnu.freshness == DataFreshness.MEASURED && linkedOnu.status == com.example.noc.model.OnuOperStatus.ONLINE -> DeviceReachability.ONLINE
+                linkedOnu.freshness == DataFreshness.STALE -> DeviceReachability.DEGRADED
+                else -> DeviceReachability.UNKNOWN
+            }
+            else -> DeviceReachability.UNKNOWN
+        }
+        val remoteFailureDetail = cpeNode?.snmpProfileSummary
+            ?.takeIf { it.startsWith("Remote gateway probe failed:") }
+            ?: linkedOnu?.lastDownReason?.takeIf { it.startsWith("Remote gateway probe failed:") }
+        val remoteLinkState = when {
+            remoteFailureDetail != null -> RemoteLinkState.FAILING
+            cpeNode?.telemetrySource == TelemetrySource.REMOTE_GATEWAY_RO &&
+                cpeNode.telemetryQuality == TelemetryQuality.VALID -> RemoteLinkState.MEASURED
+            cpeNode != null && cpeNode.telemetrySource == TelemetrySource.REMOTE_GATEWAY_RO -> RemoteLinkState.UNKNOWN
+            opticalReadings.lastOrNull()?.source == TelemetrySource.REMOTE_GATEWAY_RO &&
+                opticalReadings.lastOrNull()?.freshness == DataFreshness.MEASURED -> RemoteLinkState.MEASURED
+            cpeNode != null || linkedOnu != null -> RemoteLinkState.NOT_REMOTE
+            else -> RemoteLinkState.UNKNOWN
+        }
+
         return SubscriberAnalyticsData(
             companyId = companyId,
             cpeNode = cpeNode,
@@ -176,6 +222,11 @@ object SubscriberAnalyticsEngine {
             latestLatencyMs = latestLatency,
             latestCcqPercent = latestCcq,
             linkedOnu = linkedOnu,
+            subscriptionStatus = subscriber.status,
+            sessionStatus = session?.status,
+            deviceReachability = deviceReachability,
+            remoteLinkState = remoteLinkState,
+            remoteFailureDetail = remoteFailureDetail,
             opticalReadings = opticalReadings,
             opticalFreshness = deriveOpticalFreshness(opticalReadings, nowMillis),
             topologySegments = buildTopologySegments(state, subscriber, binding, session, cpeNode, linkedDevice, linkedOnu, companyId)

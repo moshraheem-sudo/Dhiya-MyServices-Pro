@@ -791,6 +791,7 @@ class LiveNetworkProbeCoordinator(
         )
         return when (outcome) {
             is com.example.noc.transport.RemoteOperationOutcome.Success -> {
+                persistRemoteOntReading(node, mapping, outcome.reading, null, now)
                 val updated = applyRemoteReading(node, outcome.reading, now, outcome.durationMs)
                 val pt = TelemetryPoint(
                     timestampMillis = now,
@@ -812,13 +813,85 @@ class LiveNetworkProbeCoordinator(
                     transportKind = null
                 )
             }
-            else -> remoteFailureOutcome(
-                node,
-                remoteOutcomeSummary(outcome),
-                now,
-                retryPolicy.failureThresholdBeforeOffline
-            )
+            else -> {
+                persistRemoteOntReading(node, mapping, null, remoteOutcomeSummary(outcome), now)
+                remoteFailureOutcome(
+                    node,
+                    remoteOutcomeSummary(outcome),
+                    now,
+                    retryPolicy.failureThresholdBeforeOffline
+                )
+            }
         }
+    }
+
+    /**
+     * Phase 7C.2-E.3-B: persist a genuine remote ONT optical reading onto the
+     * explicitly mapped ONU (company-verified) so subscriber analytics read
+     * the same record/chart series as LAN OLT polls. A reading without an
+     * Rx value produces no sample (never fabricated); failures keep the
+     * last genuine Rx and record the error in lastDownReason with STALE
+     * freshness. No mapping/ONU mismatch = no optical write at all.
+     */
+    private suspend fun persistRemoteOntReading(
+        node: NocNode,
+        mapping: RemoteDeviceMapping,
+        reading: Map<String, String>?,
+        failureSummary: String?,
+        now: Long
+    ) {
+        val onuId = mapping.onuId ?: return
+        if (mapping.params !is com.example.noc.transport.RemoteOperationParams.OntOptical) return
+        val onu = persistentRepo.observeLiveSnapshot().first().onus
+            .firstOrNull { it.id == onuId && it.companyId == node.companyId } ?: return
+        if (failureSummary != null) {
+            persistentRepo.saveOnusAndOpticalSamples(
+                companyId = node.companyId,
+                onus = listOf(
+                    onu.copy(
+                        freshness = DataFreshness.STALE,
+                        lastDownReason = "Remote gateway probe failed: $failureSummary"
+                    )
+                ),
+                samples = emptyList()
+            )
+            return
+        }
+        val rx = reading?.let {
+            it["rxDbm"] ?: it["rxPower"] ?: it["rxPwr"] ?: it["opticalRxDbm"]
+        }?.trim()?.toDoubleOrNull() ?: return
+        fun readingDouble(vararg keys: String): Double? =
+            keys.firstNotNullOfOrNull { reading?.get(it)?.trim()?.toDoubleOrNull() }
+        val updatedOnu = onu.copy(
+            rxPowerDbm = rx,
+            txPowerDbm = readingDouble("txDbm", "txPower", "txPwr") ?: onu.txPowerDbm,
+            temperatureC = readingDouble("temperature", "temperatureC") ?: onu.temperatureC,
+            voltageV = readingDouble("voltage", "voltageV") ?: onu.voltageV,
+            status = com.example.noc.model.OnuOperStatus.ONLINE,
+            lastDownReason = null,
+            freshness = DataFreshness.MEASURED,
+            lastPollMillis = now
+        )
+        val sample = com.example.noc.model.OpticalReadingSample(
+            id = "opt_remote_${onu.id}_$now",
+            companyId = node.companyId,
+            oltId = onu.oltId,
+            ponPortId = onu.ponPortId,
+            onuId = onu.id,
+            timestampMillis = now,
+            rxPowerDbm = rx,
+            txPowerDbm = readingDouble("txDbm", "txPower", "txPwr") ?: 0.0,
+            oltRxDbm = readingDouble("oltRxDbm", "oltRx"),
+            temperatureC = readingDouble("temperature", "temperatureC") ?: 0.0,
+            voltageV = readingDouble("voltage", "voltageV") ?: 0.0,
+            source = TelemetrySource.REMOTE_GATEWAY_RO,
+            freshness = DataFreshness.MEASURED
+        )
+        persistentRepo.saveOnusAndOpticalSamples(
+            companyId = node.companyId,
+            onus = listOf(updatedOnu),
+            samples = listOf(sample)
+        )
     }
 
     suspend fun executeRouterOsBundle(

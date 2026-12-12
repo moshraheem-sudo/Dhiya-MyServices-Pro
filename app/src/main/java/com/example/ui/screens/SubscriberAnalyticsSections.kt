@@ -369,6 +369,24 @@ internal fun SubscriberWirelessAnalyticsCard(
         if (data.latestLatencyMs != null) {
             ReferenceKeyValueRow(tr("آخر زمن", "Latest Latency"), "${data.latestLatencyMs} ms")
         }
+        // Phase 7C.2-E.3-B: device reachability and remote gateway state,
+        // kept distinct from subscription/session status shown on the sheet.
+        if (data.cpeNode != null) {
+            ReferenceKeyValueRow(
+                tr("وصول الجهاز", "Device Reachability"),
+                data.deviceReachability.name
+            )
+        }
+        if (data.remoteLinkState != SubscriberAnalyticsEngine.RemoteLinkState.NOT_REMOTE &&
+            data.remoteLinkState != SubscriberAnalyticsEngine.RemoteLinkState.UNKNOWN
+        ) {
+            ReferenceKeyValueRow(
+                tr("حالة البوابة عن بُعد", "Remote Gateway"),
+                if (data.remoteLinkState == SubscriberAnalyticsEngine.RemoteLinkState.FAILING)
+                    data.remoteFailureDetail ?: tr("فشل الاستطلاع عن بُعد", "Remote poll failing")
+                else tr("مُقاس عبر البوابة", "Measured via gateway")
+            )
+        }
         if (data.latestCcqPercent != null) {
             ReferenceKeyValueRow("CCQ", "${data.latestCcqPercent}%")
             Text(
