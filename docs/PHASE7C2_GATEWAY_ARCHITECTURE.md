@@ -466,3 +466,56 @@ minimal SSH-2 client subset implemented in-module.
   publickey auth not implemented (password only); per-request deadline
   still not propagated by the dispatcher (handler-local deadline);
   gateway-host credential custody beyond env/file unchanged.
+
+## 15. Phase 7C.2-D.3 implementation status (CPE & ONT read drivers)
+
+`GatewayCpeDrivers.kt`: CPE telemetry + ONT optical handlers behind the
+7C.2-C dispatcher, endpoint flows/parsing mirrored from the Android app
+CPE drivers (same codebase knowledge), hardened to gateway rules.
+
+- **ONT optical (`OntOpticalHandler`, ONT_OPTICAL_READ):** Huawei flow
+  (GetRandCount token → `/login.cgi` with token echo →
+  `/html/amp/opticinfo/opticinfo.asp`, `stOpticInfo`/`stSendStatus`
+  parsing, RX in dBm) and ZTE flow (`/start.ghtml` session token →
+  `/login.gch` → `/getpage.gch pid=1002 opticinfo`). Devices without an
+  explicit profile fail `unsupported-model` before connecting. ZTE
+  firmware variants are **unverified against real hardware** (fixture
+  only) — several ZTE ONT generations differ in login page flow.
+- **CPE telemetry (`CpeTelemetryHandler`, CPE_TELEMETRY_READ):**
+  Ubiquiti airOS (`/login.cgi` → `/index.cgi?uri=/status.cgi`: ssid,
+  signal, ccq/txCcq, firmware, uptime), legacy TP-Link
+  (`LoginRpm.htm` → `StatusRpm.htm`: uptime, signal), Tenda
+  (`/login/Auth` → `getStatus` + `getWifi` whitelisted fields only —
+  `wifiPwd`/`wifiPwd_5G` are NEVER extracted or surfaced), MikroTik CPE
+  via RouterOS binary API section prints (`wireless`/`lan`/`system`+`
+  identity`). **TP-Link Archer is unsupported by design** (RSA/AES
+  encrypted management protocol; profile ⇒ `unsupported-model` before
+  connecting) — same honest posture as the app.
+- **Transport/security:** own minimal HTTP/1.1 session client (cookie
+  jar, chunked/length/close bodies) over deadline-sliced sockets — one
+  overall deadline per operation, prompt cancellation. TLS when the
+  profile pins it or port is 443: verified `SSLContext` with HTTPS
+  endpoint identification; an insecure/lab context is injectable only
+  by an explicit lab caller (Main reuses the broker TLS context).
+  Credentials are per-device provider results (fresh `CharArray` per
+  operation, wiped after use); readings are whitelist-only maps with
+  no secrets, form values, or page dumps.
+- **CLI wiring (`Main`):** `--ont-profiles-env`, `--cpe-profiles-env`,
+  `--cpe-credentials-env` (deviceId=vendor[:tls] / deviceId=user:pass
+  comma lists; parsers unit-tested).
+- **Verification:** `GatewayCpeDriverTest` 14/14 loopback fixtures —
+  Huawei token-echo login + RX parse, Huawei auth-failure sanitized,
+  ZTE flow, unprofiled ONT unsupported pre-connect, Ubiquiti/Tenda/
+  TP-Link-legacy telemetry (incl. Tenda wifiPwd absence), MikroTik
+  wireless section via binary print, Archer unsupported pre-connect,
+  dispatcher-unauthorized zero-requests, silent-server bounded
+  timeout, Huawei over verified-TLS loopback succeeding while the
+  default-trust context fails the handshake. Suites: gateway 53/53,
+  relay-server 27/27. No Android changes → no APK rebuild.
+- **Remaining gaps:** ZTE ONT variants unverified (single fixture flow);
+  Huawei flow mirrors the app's evidence-based scraping (field
+  semantics beyond RX remain partially unlabeled, surfaced neutrally
+  as in the app); TP-Link Archer deliberately unsupported (needs a
+  separate RSA/AES protocol effort + authorization); per-request
+  deadline propagation and gateway-host credential custody unchanged;
+  no live CPE/ONT verification (fixtures only, per instruction).

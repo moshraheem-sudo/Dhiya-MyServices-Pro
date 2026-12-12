@@ -32,6 +32,11 @@ import javax.net.ssl.TrustManagerFactory
  *   [--ssh-pins-env GW_SSH_PINS]      (env: deviceId=SHA256:...[,deviceId=SHA256:...])
  *   [--ssh-commands-file readings.txt] (lines: reading-key=exact command)
  * Devices without a pin fail closed (host-key-unpinned) before connecting.
+ * CPE/ONT (7C.2-D.3): [--ont-profiles-env GW_ONT_PROFILES]
+ *   [--cpe-profiles-env GW_CPE_PROFILES] [--cpe-credentials-env GW_CPE_CREDS]
+ *   profiles env: deviceId=huawei|zte[:tls|:plain] / deviceId=ubiquiti|
+ *   tplink-legacy|tenda|mikrotik|archer[:tls] (comma-separated, per device)
+ *   credentials env: deviceId=user:password (comma-separated; archer = unsupported)
  */
 fun main(args: Array<String>) {
     val opts = parseArgs(args)
@@ -104,6 +109,26 @@ fun main(args: Array<String>) {
             println("ssh handler registered: pins=${pins.size} readings=${(commands ?: emptyMap()).size} (pins are per-device; unpinned devices fail closed)")
         }
     }
+    run {
+        val ontProfiles = parseOntProfiles(opts["ont-profiles-env"]?.let { System.getenv(it) })
+        val cpeProfiles = parseCpeProfiles(opts["cpe-profiles-env"]?.let { System.getenv(it) })
+        val creds = parseCpeCredentials(opts["cpe-credentials-env"]?.let { System.getenv(it) })
+        if (ontProfiles.isNotEmpty() || cpeProfiles.isNotEmpty()) {
+            val provider: (String) -> DeviceCredential? = { id ->
+                creds[id]?.let { (u, p) -> DeviceCredential(u, p.toCharArray()) }
+            }
+            deviceHandlers.putAll(
+                GatewayCpeDrivers.readOnlyHandlers(
+                    resolver = resolver,
+                    ontProfiles = ontProfiles,
+                    cpeProfiles = cpeProfiles,
+                    credentialProvider = provider,
+                    sslContext = sslContext
+                )
+            )
+            println("cpe/ont handlers: ontProfiles=${ontProfiles.size} cpeProfiles=${cpeProfiles.size} credentialedDevices=${creds.size}")
+        }
+    }
     if (deviceHandlers.isNotEmpty()) {
         println("device handlers registered: ${deviceHandlers.keys.map { it.wire }.sorted()}")
     }
@@ -171,6 +196,66 @@ private fun buildSslContext(opts: Map<String, String>): SSLContext? {
     val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
     tmf.init(ks)
     return SSLContext.getInstance("TLS").apply { init(null, tmf.trustManagers, null) }
+}
+
+internal fun parseOntProfiles(raw: String?): Map<String, OntProfile> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    val out = LinkedHashMap<String, OntProfile>()
+    for (entry in raw.split(",")) {
+        val trimmed = entry.trim()
+        val idx = trimmed.indexOf('=')
+        if (idx <= 0) continue
+        val deviceId = trimmed.substring(0, idx).trim()
+        val spec = trimmed.substring(idx + 1).trim().split(":")
+        val vendor = when (spec[0].trim().lowercase()) {
+            "huawei" -> OntVendor.HUAWEI
+            "zte" -> OntVendor.ZTE
+            else -> continue
+        }
+        val tls = when (spec.getOrNull(1)?.trim()?.lowercase()) { "tls" -> true; "plain" -> false; else -> null }
+        out[deviceId] = OntProfile(vendor, tls)
+    }
+    return out
+}
+
+internal fun parseCpeProfiles(raw: String?): Map<String, CpeProfile> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    val out = LinkedHashMap<String, CpeProfile>()
+    for (entry in raw.split(",")) {
+        val trimmed = entry.trim()
+        val idx = trimmed.indexOf('=')
+        if (idx <= 0) continue
+        val deviceId = trimmed.substring(0, idx).trim()
+        val spec = trimmed.substring(idx + 1).trim().split(":")
+        val vendor = when (spec[0].trim().lowercase()) {
+            "ubiquiti" -> CpeVendor.UBIQUITI
+            "tplink-legacy" -> CpeVendor.TPLINK_LEGACY
+            "tenda" -> CpeVendor.TENDA
+            "mikrotik" -> CpeVendor.MIKROTIK
+            "archer" -> CpeVendor.TPLINK_ARCHER
+            else -> continue
+        }
+        val tls = when (spec.getOrNull(1)?.trim()?.lowercase()) { "tls" -> true; "plain" -> false; else -> null }
+        out[deviceId] = CpeProfile(vendor, tls)
+    }
+    return out
+}
+
+/** Parse `deviceId=user:password` entries (password = rest after first ':'). */
+internal fun parseCpeCredentials(raw: String?): Map<String, Pair<String, String>> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    val out = LinkedHashMap<String, Pair<String, String>>()
+    for (entry in raw.split(",")) {
+        val trimmed = entry.trim()
+        val idx = trimmed.indexOf('=')
+        if (idx <= 0) continue
+        val deviceId = trimmed.substring(0, idx).trim()
+        val rest = trimmed.substring(idx + 1)
+        val colon = rest.indexOf(':')
+        out[deviceId] = if (colon >= 0) rest.substring(0, colon) to rest.substring(colon + 1)
+        else "" to rest
+    }
+    return out
 }
 
 /** Parse `deviceId=SHA256:... (,deviceId=SHA256:...)*` from the pins env value. */
