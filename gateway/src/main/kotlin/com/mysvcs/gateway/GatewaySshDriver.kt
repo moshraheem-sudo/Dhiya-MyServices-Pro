@@ -272,7 +272,9 @@ class SshReadHandler(
         require(ioTimeoutMs in 1..300_000) { "ioTimeoutMs range" }
     }
 
-    override fun execute(request: OperationRequest): Map<String, String> {
+    override fun execute(request: OperationRequest): Map<String, String> = execute(request, Long.MAX_VALUE)
+
+    override fun execute(request: OperationRequest, deadlineMs: Long): Map<String, String> {
         val params = request.params as? OperationParams.SshRead ?: throw DriverFailureException("params-mismatch")
         val device = resolver.resolve(request.deviceId) ?: throw DriverFailureException("device-unresolved")
         if (!device.proto.equals("tcp", ignoreCase = true)) throw DriverFailureException("device-proto-mismatch")
@@ -290,7 +292,7 @@ class SshReadHandler(
         }
         if (password.isEmpty()) throw DriverFailureException("unconfigured")
 
-        val deadline = System.currentTimeMillis() + ioTimeoutMs.coerceAtLeast(1L)
+        val deadline = minOf(deadlineMs, System.currentTimeMillis() + ioTimeoutMs.coerceAtLeast(1L))
         val socket = try {
             socketConnector(device.host, device.port, connectTimeoutMs.coerceAtMost(remaining(deadline, connectTimeoutMs)))
         } catch (e: DriverFailureException) {

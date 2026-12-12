@@ -103,6 +103,9 @@ class GatewayRuntime(
 
     fun stop() {
         stopped = true
+        // 7C.2-D.4-A: cancel in-flight operations first so drivers unwind
+        // and close their device sockets before the dispatcher shuts down.
+        operationDispatcher.cancelActive()
         operationDispatcher.shutdown()
         tracker.onStopped()
         notifyStatus(GatewayLinkState.STOPPED)
@@ -262,6 +265,11 @@ class GatewayRuntime(
             }
             if (stopped) return
             val s = tracker.tick(System.currentTimeMillis())
+            // 7C.2-D.4-A: link unusable (revoked/unauthorized/rejected/stale)
+            // or policy expired => cancel in-flight operations immediately.
+            val nowMs = System.currentTimeMillis()
+            val policyExpired = tracker.config?.let { it.policyExpiresAtMs > 0 && nowMs >= it.policyExpiresAtMs } == true
+            if (!tracker.isUsable(nowMs) || policyExpired) operationDispatcher.cancelActive()
             notifyStatus(s)
             if (s == GatewayLinkState.UNAUTHORIZED && !tracker.isTerminal()) {
                 // Expiry-derived UNAUTHORIZED already set terminal in tracker; defensive close.
@@ -314,6 +322,7 @@ class GatewayRuntime(
 
         override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String?): CompletionStage<*>? {
             if (ws === webSocket) ws = null
+            operationDispatcher.cancelActive() // link loss: unwind in-flight device operations
             if (!tracker.isTerminal() && !stopped) tracker.onTransportLost()
             notifyStatus(tracker.state)
             closeLatchRef.get().countDown()
@@ -322,6 +331,7 @@ class GatewayRuntime(
 
         override fun onError(webSocket: WebSocket, error: Throwable?) {
             if (ws === webSocket) ws = null
+            operationDispatcher.cancelActive() // link failure: unwind in-flight device operations
             if (!tracker.isTerminal() && !stopped) {
                 if (isAuthFailure(error ?: Exception("ws error"))) {
                     tracker.onUnauthorized()
@@ -362,6 +372,7 @@ class GatewayRuntime(
                 val snapshot = parseConfigSnapshot(body) ?: return
                 val result = tracker.onConfigApplied(snapshot)
                 if (result == ConfigApplyResult.REJECTED_COMPANY) {
+                    operationDispatcher.cancelActive() // policy invalidation: cancel before closing
                     notifyStatus(GatewayLinkState.CONFIG_REJECTED)
                     closeSocket()
                     return
@@ -381,6 +392,7 @@ class GatewayRuntime(
                 }
             }
             "revoke" -> {
+                operationDispatcher.cancelActive() // revocation: cancel before closing the link
                 tracker.onRevoked()
                 notifyStatus(GatewayLinkState.REVOKED)
                 closeSocket()

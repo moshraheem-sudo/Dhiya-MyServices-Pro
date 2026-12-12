@@ -45,6 +45,9 @@ class RelayBroker(val config: BrokerConfig) {
     @Volatile var actualPort: Int = config.port; private set
     @Volatile var actualWsPort: Int = config.wsPort; private set
     private var wsListener: java.net.ServerSocket? = null
+    // 7C.2-D.4-A: live WS session sockets (app + gateway) so stop() can
+    // close established sessions instead of leaking them until GC/process exit.
+    private val wsSessionSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<java.net.Socket>()
 
     fun start(): Int {
         val addr = InetSocketAddress(InetAddress.getByName(config.bindHost), config.port)
@@ -86,7 +89,10 @@ class RelayBroker(val config: BrokerConfig) {
         Thread({
             while (!Thread.currentThread().isInterrupted) {
                 val s = try { wsl.accept() } catch (_: Exception) { break }
-                Thread { handleWsSocket(s) }.apply { isDaemon = true; name = "relay-ws-session" }.start()
+                wsSessionSockets.add(s)
+                Thread({
+                    try { handleWsSocket(s) } finally { wsSessionSockets.remove(s) }
+                }).apply { isDaemon = true; name = "relay-ws-session" }.start()
             }
         }, "relay-ws-accept").apply { isDaemon = true; start() }
         reaper = Thread({
@@ -104,6 +110,9 @@ class RelayBroker(val config: BrokerConfig) {
         try { wsListener?.close() } catch (_: Exception) { }
         wsListener = null
         reaper?.interrupt()
+        // 7C.2-D.4-A: close every established WS session socket (app clients
+        // and gateway links) so peers observe the shutdown immediately.
+        wsSessionSockets.forEach { s -> try { s.close() } catch (_: Exception) { } }
         gatewayLinks.closeAll()
         registry.closeAll()
         try { server?.stop(0) } catch (_: Exception) { }

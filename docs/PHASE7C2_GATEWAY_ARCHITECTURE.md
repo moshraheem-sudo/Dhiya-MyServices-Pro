@@ -519,3 +519,55 @@ CPE drivers (same codebase knowledge), hardened to gateway rules.
   separate RSA/AES protocol effort + authorization); per-request
   deadline propagation and gateway-host credential custody unchanged;
   no live CPE/ONT verification (fixtures only, per instruction).
+
+## 16. Phase 7C.2-D.4-A implementation status (security & cancellation hardening)
+
+No new protocols; all D.1–D.3 drivers preserved behind the strengthened gate.
+
+- **Deadline propagation:** `OperationHandler.execute(request, deadlineMs)`
+  (default delegates to the deadline-free form, so existing handlers/tests
+  are unchanged). The dispatcher computes one overall deadline per dispatch
+  (policy `opTimeoutMs`, capped by request expiry when in-window) and passes
+  it into every handler: SNMP overall deadline bounds the whole walk with
+  the per-exchange slice inside it; RouterOS (and MikroTik-CPE) reads go
+  through `DeadlineInputStream` (50ms slices, interrupt + deadline checks,
+  socket `soTimeout` mutated per slice); SSH/CPE/ONT take
+  `min(propagated, handler cap)`; connect timeouts use remaining budget.
+- **Cancellation:** the dispatcher tracks in-flight futures;
+  `cancelActive()` interrupts handler threads (drivers unwind via sliced
+  reads and close their device sockets through `use{}`). Cancellation
+  surfaces deterministically as `Failed("cancelled")`
+  (`CancellationException` mapped in the dispatcher). `GatewayRuntime`
+  calls `cancelActive()` on: revoke frame (before link close), company-
+  rejected config (policy invalidation), WS onClose/onError (link loss),
+  every tick where the link is unusable or the policy snapshot has expired,
+  and `stop()` (before dispatcher shutdown).
+- **Raw-channel fallback prevention:** the closed read-only operation enum +
+  policy/device allowlists remain the only dispatchable surface; the broker
+  refuses gateway-role credentials on *every* app pipe endpoint
+  (`/pipe/open`, `/pipe/udp`, heartbeat, … → 403 "gateway role forbidden")
+  and gateway-link sessions accept only hello/heartbeat/config-request/
+  operation-result frames (application `open` etc. → `unknown-gateway-op`).
+  A denied operation therefore has no alternate raw path for a gateway
+  identity.
+- **Broker shutdown leak fixed:** `RelayBroker` now tracks every accepted
+  WS session socket (app + gateway) and `stop()` closes them all (in
+  addition to `gatewayLinks.closeAll()`), so peers observe shutdown
+  immediately instead of hanging until GC.
+- **Verification:** `GatewayHardeningTest` 7/7 — propagated deadline seen
+  by handler (≈policy timeout), dispatcher 400ms deadline caps a real SNMP
+  handler against a silent UDP agent despite its 2000ms internal timeout,
+  silent-TCP RouterOS bounded by 500ms policy deadline, `cancelActive()`
+  interrupts a blocked handler in <3s with `Failed(cancelled)`, unauthorized
+  requests invoke the handler **zero** times, live revocation and live
+  link-loss (broker stop) each cancel an in-flight operation. Relay:
+  gateway-role 403 on `/pipe/open` + `/pipe/udp` with role-specific body,
+  app role not role-refused, broker `stop()` closes an established client
+  WS socket. Suites: **gateway 60/60, relay-server 29/29**. No Android
+  changes → no APK rebuild.
+- **Remaining gaps:** handlers that ignore interrupts entirely (none in-tree;
+  all production drivers slice) rely on the dispatcher's future timeout;
+  RouterOS connect uses the connector's own timeout param fed with the
+  remaining budget; per-request deadline propagation into *future* handlers
+  requires overriding the two-arg `execute`; gateway-host credential custody
+  beyond env/file and live-device verification unchanged.

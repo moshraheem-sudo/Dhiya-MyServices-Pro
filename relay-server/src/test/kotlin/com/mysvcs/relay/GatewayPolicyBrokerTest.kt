@@ -51,9 +51,13 @@ class GatewayPolicyBrokerTest {
 
     private class Collector : WebSocket.Listener {
         val texts: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        @Volatile var closed: Boolean = false
         override fun onOpen(webSocket: WebSocket) { webSocket.request(Long.MAX_VALUE) }
         override fun onText(ws: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
             texts.add(data.toString()); ws.request(1); return null
+        }
+        override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String?): CompletionStage<*>? {
+            closed = true; return null
         }
     }
 
@@ -199,6 +203,37 @@ class GatewayPolicyBrokerTest {
         } finally {
             ws.sendClose(WebSocket.NORMAL_CLOSURE, "done")
         }
+    }
+
+    @Test
+    fun gatewayRoleForbiddenOnRawChannelOpen() {
+        val (_, token, _) = enrollWithPolicy()
+        // Raw relay channel open with the gateway role must be refused (403)
+        // before any channel/device handling — no raw fallback for gateway identity.
+        val (code, gwBody) = post("/pipe/open", """{"host":"127.0.0.1","port":9}""", token, role = "gateway")
+        assertEquals(403, code)
+        assertTrue(gwBody.contains("gateway role forbidden"))
+        val (udpCode, udpBody) = post("/pipe/udp", """{"host":"127.0.0.1","port":9,"payload":""}""", token, role = "gateway")
+        assertEquals(403, udpCode)
+        assertTrue(udpBody.contains("gateway role forbidden"))
+        // App role passes the role gate (enrolled device below avoids the
+        // separate device-authorization refusal; role body must not appear).
+        val (_, appBody) = post("/pipe/open", """{"host":"127.0.0.1","port":8728}""", token)
+        assertFalse("app role must not be role-refused: $appBody", appBody.contains("gateway role forbidden"))
+    }
+
+    @Test
+    fun brokerStopClosesEstablishedClientSockets() {
+        val (_, token, _) = enrollWithPolicy()
+        val collector = Collector()
+        val ws = http.newWebSocketBuilder()
+            .header("Authorization", "Bearer $token")
+            .buildAsync(URI("ws://127.0.0.1:${broker.actualWsPort}/ws"), collector)
+            .join()
+        assertTrue(!ws.isOutputClosed)
+        Thread.sleep(200)
+        broker.stop() // 7C.2-D.4-A: established WS sessions must be closed, not leaked
+        assertTrue("client socket observed broker shutdown", await { collector.closed || ws.isOutputClosed || ws.isInputClosed })
     }
 
     @Test

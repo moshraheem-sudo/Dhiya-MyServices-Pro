@@ -247,6 +247,12 @@ fun GatewayConfigSnapshot.toPolicy(): GatewayPolicy {
 /** Lab/future protocol handler. Returns reading fields; must be read-only. */
 fun interface OperationHandler {
     fun execute(request: OperationRequest): Map<String, String>
+
+    /** Deadline-propagated execution (7C.2-D.4-A): [deadlineMs] is the dispatcher's
+     *  overall operation deadline (policy timeout, capped by request expiry).
+     *  Handlers must bound all socket/transport waits by it and abort promptly
+     *  on thread interruption. Default delegates to the deadline-free form. */
+    fun execute(request: OperationRequest, deadlineMs: Long): Map<String, String> = execute(request)
 }
 
 /** Driver failure with a sanitized, fixed-vocabulary code (never carries
@@ -271,6 +277,15 @@ class OperationDispatcher(
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val seenNonces = ConcurrentHashMap<String, Long>() // nonce -> request expiry
+    private val activeFutures = ConcurrentHashMap.newKeySet<Future<*>>()
+
+    /** Cancels every in-flight operation (revocation / policy invalidation / link loss).
+     *  Interrupts handler threads; deadline-sliced drivers unwind and close sockets. */
+    fun cancelActive() {
+        activeFutures.forEach { it.cancel(true) }
+    }
+
+    fun activeCount(): Int = activeFutures.size
     private val replayLock = Any()
     private val semaphore = Semaphore(16, true) // hard ceiling; policy limit clamps below
     private val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
@@ -320,7 +335,13 @@ class OperationDispatcher(
             val handler = handlers[request.operation]
                 ?: return OperationResult.HandlerUnavailable(request.requestId, request.operation)
             val started = clock()
-            val future: Future<Map<String, String>> = executor.submit<Map<String, String>> { handler.execute(request) }
+            // Overall deadline propagated into the handler (real-time based;
+            // the injected auth clock may be virtual in tests).
+            val realNow = System.currentTimeMillis()
+            var opDeadline = realNow + policy.opTimeoutMs.coerceAtLeast(1L)
+            if (request.expiresAtMs > realNow && request.expiresAtMs < opDeadline) opDeadline = request.expiresAtMs
+            val future: Future<Map<String, String>> = executor.submit<Map<String, String>> { handler.execute(request, opDeadline) }
+            activeFutures.add(future)
             return try {
                 val reading = future.get(policy.opTimeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
                 OperationResult.Success(request.requestId, request.operation, reading, (clock() - started).coerceAtLeast(0L))
@@ -328,9 +349,15 @@ class OperationDispatcher(
                 future.cancel(true)
                 OperationResult.TimedOut(request.requestId, request.operation, policy.opTimeoutMs)
             } catch (e: Exception) {
-                val cause = e.cause ?: e
-                val detail = (cause as? DriverFailureException)?.code ?: cause.javaClass.simpleName
+                // future.cancel(true) from cancelActive()/timeout surfaces here.
+                val detail = when {
+                    e is java.util.concurrent.CancellationException -> "cancelled"
+                    (e.cause as? DriverFailureException) != null -> (e.cause as DriverFailureException).code
+                    else -> (e.cause ?: e).javaClass.simpleName
+                }
                 OperationResult.Failed(request.requestId, detail)
+            } finally {
+                activeFutures.remove(future)
             }
         } finally {
             inFlight.decrementAndGet()

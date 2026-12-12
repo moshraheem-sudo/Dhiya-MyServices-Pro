@@ -286,12 +286,14 @@ class OntOpticalHandler(
         { h, p, u, t, ctx -> GatewayHttpSession.defaultConnect(h, p, u, t, ctx) }
 ) : OperationHandler {
 
-    override fun execute(request: OperationRequest): Map<String, String> {
+    override fun execute(request: OperationRequest): Map<String, String> = execute(request, Long.MAX_VALUE)
+
+    override fun execute(request: OperationRequest, deadlineMs: Long): Map<String, String> {
         val device = resolver.resolve(request.deviceId) ?: throw DriverFailureException("device-unresolved")
         if (device.proto.equals("udp", ignoreCase = true)) throw DriverFailureException("device-proto-mismatch")
         val profile = profiles[device.deviceId] ?: throw DriverFailureException("unsupported-model")
         val useTls = profile.useTls ?: (device.port == 443)
-        val deadline = System.currentTimeMillis() + ioTimeoutMs.coerceAtLeast(1L)
+        val deadline = minOf(deadlineMs, System.currentTimeMillis() + ioTimeoutMs.coerceAtLeast(1L))
         return withSecret(credentialProvider, device.deviceId) { user, secret ->
             val session = GatewayHttpSession(device.host, device.port, useTls, deadline, sslContext, socketConnector = httpConnector)
             when (profile.vendor) {
@@ -382,13 +384,15 @@ class CpeTelemetryHandler(
     }
 ) : OperationHandler {
 
-    override fun execute(request: OperationRequest): Map<String, String> {
+    override fun execute(request: OperationRequest): Map<String, String> = execute(request, Long.MAX_VALUE)
+
+    override fun execute(request: OperationRequest, deadlineMs: Long): Map<String, String> {
         val params = request.params as? OperationParams.CpeTelemetry ?: throw DriverFailureException("params-mismatch")
         val device = resolver.resolve(request.deviceId) ?: throw DriverFailureException("device-unresolved")
         val profile = profiles[device.deviceId] ?: throw DriverFailureException("unsupported-model")
         // TP-Link Archer uses an RSA/AES-encrypted management protocol: unsupported by design (as in the app).
         if (profile.vendor == CpeVendor.TPLINK_ARCHER) throw DriverFailureException("unsupported-model")
-        val deadline = System.currentTimeMillis() + ioTimeoutMs.coerceAtLeast(1L)
+        val deadline = minOf(deadlineMs, System.currentTimeMillis() + ioTimeoutMs.coerceAtLeast(1L))
         return withSecret(credentialProvider, device.deviceId) { user, secret ->
             when (profile.vendor) {
                 CpeVendor.UBIQUITI -> ubiquiti(device, profile, deadline, user, secret)
@@ -482,8 +486,8 @@ class CpeTelemetryHandler(
             throw DriverFailureException("connect-failed")
         }
         socket.use { sock ->
-            sock.soTimeout = remainingMs(deadline)
-            val input = sock.getInputStream()
+            // Overall propagated deadline with interrupt-sliced reads (7C.2-D.4-A).
+            val input = DeadlineInputStream(sock.getInputStream(), sock, deadline)
             val output = sock.getOutputStream()
             try {
                 routerOsLogin(input, output, user, secret)

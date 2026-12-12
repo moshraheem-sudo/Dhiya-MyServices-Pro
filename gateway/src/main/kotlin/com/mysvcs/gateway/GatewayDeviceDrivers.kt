@@ -2,6 +2,7 @@ package com.mysvcs.gateway
 
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -15,6 +16,39 @@ import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
+
+/** Deadline-sliced stream wrapper (7C.2-D.4-A): bounds every read by an overall
+ *  deadline and checks interruption between 50ms slices so dispatcher
+ *  cancellation unwinds blocking protocol reads promptly. */
+internal class DeadlineInputStream(
+    private val raw: InputStream,
+    private val socket: Socket,
+    private val deadlineMs: Long
+) : FilterInputStream(raw) {
+    override fun read(): Int {
+        val one = ByteArray(1)
+        val n = read(one, 0, 1)
+        return if (n < 0) -1 else one[0].toInt() and 0xFF
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        var readTotal = 0
+        while (readTotal < len) {
+            if (Thread.currentThread().isInterrupted) throw DriverFailureException("cancelled")
+            val now = System.currentTimeMillis()
+            if (now >= deadlineMs) throw DriverFailureException("timeout")
+            socket.soTimeout = minOf(50L, (deadlineMs - now).coerceAtLeast(1L)).toInt()
+            val r = try {
+                raw.read(b, off + readTotal, len - readTotal)
+            } catch (e: SocketTimeoutException) {
+                continue
+            }
+            if (r < 0) return if (readTotal == 0) -1 else readTotal
+            readTotal += r
+        }
+        return readTotal
+    }
+}
 
 /**
  * Phase 7C.2-D.1: read-only RouterOS (binary API) and SNMPv2c GET/GETNEXT
@@ -274,7 +308,16 @@ class SnmpReadHandler(
 ) : OperationHandler {
     private val requestIds = AtomicInteger(1000)
 
-    override fun execute(request: OperationRequest): Map<String, String> {
+    override fun execute(request: OperationRequest): Map<String, String> = execute(request, Long.MAX_VALUE)
+
+    override fun execute(request: OperationRequest, deadlineMs: Long): Map<String, String> {
+        // Dispatcher overall deadline bounds every exchange (and the whole walk);
+        // ioTimeoutMs is the per-exchange slice within it.
+        val opDeadline = minOf(deadlineMs, System.currentTimeMillis() + ioTimeoutMs.coerceAtLeast(1L) * 8L)
+        return executeInternal(request, opDeadline)
+    }
+
+    private fun executeInternal(request: OperationRequest, opDeadline: Long): Map<String, String> {
         val params = request.params
         val device = resolver.resolve(request.deviceId) ?: throw DriverFailureException("device-unresolved")
         if (!device.proto.equals("udp", ignoreCase = true)) throw DriverFailureException("device-proto-mismatch")
@@ -287,22 +330,22 @@ class SnmpReadHandler(
         if (community.isBlank()) throw DriverFailureException("unconfigured")
         return when (params) {
             is OperationParams.SnmpGet -> {
-                val vb = exchange(device, community, SnmpBer.PDU_GET, params.oid)
+                val vb = exchange(device, community, SnmpBer.PDU_GET, params.oid, opDeadline)
                 mapOf("oid" to vb.oid, "value" to SnmpBer.formatValue(vb))
             }
-            is OperationParams.SnmpWalk -> walk(device, community, params)
+            is OperationParams.SnmpWalk -> walk(device, community, params, opDeadline)
             else -> throw DriverFailureException("params-mismatch")
         }
     }
 
-    private fun walk(device: PolicyDevice, community: String, params: OperationParams.SnmpWalk): Map<String, String> {
+    private fun walk(device: PolicyDevice, community: String, params: OperationParams.SnmpWalk, opDeadline: Long): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         var current = params.rootOid
         var count = 0
         while (count < params.maxEntries) {
             if (Thread.currentThread().isInterrupted) throw DriverFailureException("cancelled")
             val vb = try {
-                exchange(device, community, SnmpBer.PDU_GETNEXT, current)
+                exchange(device, community, SnmpBer.PDU_GETNEXT, current, opDeadline)
             } catch (e: DriverFailureException) {
                 if (e.code == "timeout" && count > 0) break // partial walk is a usable reading
                 throw e
@@ -318,11 +361,13 @@ class SnmpReadHandler(
         return out
     }
 
-    private fun exchange(device: PolicyDevice, community: String, pduTag: Int, oid: String): SnmpBer.VarBind {
+    private fun exchange(device: PolicyDevice, community: String, pduTag: Int, oid: String, opDeadline: Long): SnmpBer.VarBind {
         val requestId = requestIds.incrementAndGet()
         val packet = SnmpBer.buildRequest(community, pduTag, requestId, listOf(oid))
+        val perExchange = System.currentTimeMillis() + ioTimeoutMs.coerceAtLeast(1L)
+        val effectiveDeadline = minOf(perExchange, opDeadline)
         val response = try {
-            transport.exchange(device.host, device.port, packet, System.currentTimeMillis() + ioTimeoutMs.coerceAtLeast(1L))
+            transport.exchange(device.host, device.port, packet, effectiveDeadline)
         } catch (e: SocketTimeoutException) {
             throw DriverFailureException("timeout")
         } catch (e: IOException) {
@@ -432,7 +477,10 @@ class RouterOsReadHandler(
     private val socketConnector: (host: String, port: Int, useTls: Boolean) -> Socket = { host, port, useTls -> defaultConnect(host, port, useTls, null, 3_500) }
 ) : OperationHandler {
 
-    override fun execute(request: OperationRequest): Map<String, String> {
+    override fun execute(request: OperationRequest): Map<String, String> = execute(request, Long.MAX_VALUE)
+
+    override fun execute(request: OperationRequest, deadlineMs: Long): Map<String, String> {
+        val opDeadline = minOf(deadlineMs, System.currentTimeMillis() + ioTimeoutMs.toLong().coerceAtLeast(1L))
         val params = request.params as? OperationParams.RouterOsRead ?: throw DriverFailureException("params-mismatch")
         val device = resolver.resolve(request.deviceId) ?: throw DriverFailureException("device-unresolved")
         if (!device.proto.equals("tcp", ignoreCase = true)) throw DriverFailureException("device-proto-mismatch")
@@ -456,8 +504,7 @@ class RouterOsReadHandler(
             throw DriverFailureException("connect-failed")
         }
         socket.use { sock ->
-            sock.soTimeout = ioTimeoutMs.coerceAtLeast(1)
-            val input = sock.getInputStream()
+            val input = DeadlineInputStream(sock.getInputStream(), sock, opDeadline)
             val output = sock.getOutputStream()
             try {
                 if (Thread.currentThread().isInterrupted) throw DriverFailureException("cancelled")
