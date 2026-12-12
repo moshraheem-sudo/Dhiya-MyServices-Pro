@@ -833,3 +833,44 @@ Suite after E.1-A: gateway 116 tests (10 new, 1 POSIX skip), relay-server
 30 — all passing. The app-side client for `/pipe/operation` is a later
 phase (no Android changes here).
 
+### 22. Phase 7C.2-E.1-B — Android typed remote operation client
+
+Status: **implemented and tested** (`RemoteOperationClient.kt`,
+`NocPhase7C2E1BTest` 9/9; app 126/126, gateway 116/116, relay 30/30).
+Debug APK SHA-256 `d475197ba364a7d39fb69958c9f9d0a17258b18e343e518537c5afe4231beac1`.
+Phone on-device verification still pending (no device connected).
+
+- **Typed requests, no credential surface**: `RemoteOperationParams` mirrors
+  the closed read-only contract (RouterOS binary/REST reads, SNMP
+  GET/WALK, SSH named readings, CPE telemetry sections, ONT optical).
+  `RemoteOperationRequest` has deviceId/operation/params/scope/timeout/
+  requestId only — there is no field that can carry a device credential,
+  and client-side validation (same shapes as broker/gateway) refuses
+  malformed shapes before any network call.
+- **Existing auth/settings/tracking reused**: the client reads the
+  hot-swapped `ConfigurableRelayTransport` endpoint config whose token the
+  ViewModel decrypts from Keystore ciphertext (7C.1); token is memory-only,
+  never logged/persisted by this client. Outcomes feed the shared
+  `RelayConnectionTracker` (success → CONNECTED with heartbeat refresh,
+  401 → sticky UNAUTHORIZED, transport failure → failure counting), and
+  the VM wires `remoteOperationClient` with the active-company provider.
+  No raw relay fallback: this client only ever calls `/pipe/operation`
+  and `/pipe/operation-cancel`.
+- **Correlation + accurate states**: response requestId/operation must
+  match the submission or the reading is discarded (`ProtocolError`).
+  Broker outcomes map distinctly — Denied(reason), GatewayOffline vs
+  GatewayStale, HandlerUnavailable, Timeout, DuplicateRequest,
+  Failed(fixed-vocabulary detail), AuthFailed, Unconfigured,
+  InvalidRequest, TransportFailure.
+- **Deadlines/cancellation**: timeoutMs validated (100ms–60s) and bounds
+  connect/read/call; coroutine cancellation aborts the OkHttp call and
+  best-effort posts `/pipe/operation-cancel` in a NonCancellable scope so
+  broker/gateway unwind the operation (fixture-verified). Explicit
+  `cancel(requestId)` is also exposed.
+- **Company isolation**: companyId comes from the request or the VM's
+  active-company provider and is sent for broker record verification; the
+  client never treats client-supplied scope as authority.
+- Direct-LAN transport, probe coordinator and all subscriber interfaces
+  are untouched; the client is additive and currently uncalled by UI
+  (engine/UI integration is a later phase).
+

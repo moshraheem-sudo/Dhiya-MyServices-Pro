@@ -173,6 +173,17 @@ class MainErpViewModel(
     // Dispatchers.Main.immediate, which can run inline during construction.
     private val relayTracker = com.example.noc.transport.RelayConnectionTracker()
 
+    // Phase 7C.2-E.1-B: typed remote-operation client over the broker. Reuses
+    // the hot-swapped relay endpoint config (token decrypted from Keystore
+    // ciphertext by the relay status loop) and feeds the shared tracker;
+    // company isolation comes from the active company in UI state. Additive:
+    // direct-LAN probing and all subscriber interfaces are unchanged.
+    val remoteOperationClient = com.example.noc.transport.RemoteOperationClient(
+        relayTransport = relayTransport,
+        tracker = relayTracker,
+        companyIdProvider = { _uiState.value.activeCompany?.id }
+    )
+
     val nocEngine = NocLocalEngine()
     private val _nocWorkspaceMode = MutableStateFlow(
         if (persistentNocRepo != null) NocWorkspaceMode.LIVE_PERSISTENT else NocWorkspaceMode.SYNTHETIC_DEMO
