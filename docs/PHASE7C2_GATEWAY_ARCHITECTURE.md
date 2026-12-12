@@ -908,3 +908,49 @@ relay-server 30/30. Debug APK SHA-256
 (Android changed by the mapping fix, hence rebuilt). On-device phone
 verification still pending (no device connected).
 
+### 24. Phase 7C.2-E.2-B — Remaining-protocol end-to-end verification
+
+Status: **verified end-to-end, no mock broker** (`NocPhase7C2E2BTest` 8/8
+Robolectric + `NocPhase7C2E2BRestTlsTest` 2/2 plain JUnit). Same real chain
+as E.2-A (Android `RemoteOperationClient` -> real `RelayBroker` -> real
+`GatewayRuntime` -> real gateway drivers -> synthetic loopback device
+fixtures -> Android outcome), extended to the remaining drivers:
+
+- **RouterOS REST** over verified TLS (HTTPS endpoint identification,
+  IP-SAN keytool fixture): GET-only, Basic auth observed by fixture,
+  `password` device field stripped at broker ingress; non-allowlisted
+  path refused pre-network (`endpoint-not-allowed`, zero fixture
+  requests); plain-HTTP endpoint and untrusted-certificate endpoint both
+  fail `connect-failed` with zero HTTP requests reaching the fixture.
+  The TLS-success tests run as plain JUnit because Robolectric's sandbox
+  cannot host a TLS server socket (Conscrypt module access; SunJSSE
+  class-init broken in-sandbox); a test-only real `org.json` dependency
+  and a test-JVM `--add-opens java.base/java.net` arg support this
+  (Conscrypt installed by earlier Robolectric tests in the shared fork
+  reflectively reads `InetAddress` during handshakes). Test-scope only;
+  no production changes.
+- **SNMPv3 authPriv (SHA-1/AES)**: real USM discovery, HMAC verification
+  and AES-CFB decryption in the fixture agent; value returned end-to-end;
+  wrong signing key -> `Failed(auth-failed)`.
+- **SSH**: DH group14-sha256 / aes128-ctr / hmac-sha2-256 fixture server,
+  pinned RSA host key; named-reading exec returns stdout + exit 0, no
+  credential in the outcome; wrong pin -> `Failed(host-key-mismatch)`
+  with zero authentication attempts; hanging server + client cancel ->
+  `Failed(cancelled)` (gateway handler interrupted).
+- **Ubiquiti CPE telemetry**: session login then status fetch observed
+  by the fixture; whitelisted fields (ssid/ccq/signalDbm) returned.
+- **Huawei ONT optical**: token -> login -> optic-info flow observed;
+  `rxDbm=-22.5` parsed and returned.
+
+No integration defects were confirmed in production code this phase; the
+only fixes were test-environment (TLS provider/module access and an
+orderly-close race in the TLS fixture). LAN functionality and subscriber
+interfaces untouched.
+
+Suite after E.2-B: app 144/144 (10 new), gateway 116/116 (1 POSIX skip),
+relay-server 30/30. No Android production changes, so the debug APK is
+unchanged from E.2-A: SHA-256
+`5a99aec23b9d57ee775734558430e71dff89d6a2d3623ba640b15dd642cca4a2`.
+Remaining gaps unchanged: live (non-fixture) verification, SNMPv3
+SHA-256/DES interop, publickey/curve25519 SSH, on-device phone check.
+

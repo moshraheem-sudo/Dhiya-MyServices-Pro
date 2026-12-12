@@ -63,7 +63,17 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { testTask ->
+        // Phase 7C.2-E.2-B: Conscrypt (installed by Robolectric in the shared
+        // test JVM fork) reflectively reads InetAddress internals during TLS
+        // handshakes in the plain-JUnit REST-TLS end-to-end test.
+        testTask.jvmArgs("--add-opens", "java.base/java.net=ALL-UNNAMED")
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -136,6 +146,10 @@ dependencies {
   // modules on the JVM test classpath (never packaged into the APK).
   testImplementation(project(":gateway"))
   testImplementation(project(":relay-server"))
+  // Phase 7C.2-E.2-B: real org.json for the plain-JUnit RouterOS REST TLS
+  // end-to-end test (Robolectric's sandbox cannot host a TLS server socket;
+  // the android.jar org.json stubs throw in plain unit tests).
+  testImplementation("org.json:json:20240303")
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)
