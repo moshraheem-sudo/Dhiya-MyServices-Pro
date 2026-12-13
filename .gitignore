@@ -15,13 +15,11 @@
 .cxx
 local.properties
 .env
-debug.keystore
 .android-preview/
 *-debug.log
 *.jks
 *.keystore
-app/google-services.json
-google-services.json
+!debug.keystore
 
 .aistudio/
 work/
