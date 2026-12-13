@@ -291,7 +291,9 @@ fun MoreHubScreen(
             if (matches("مشترك", "subscriber")) item {
                 HubItemCard(
                     title = tr("قائمة المشتركين الكاملة", "All Subscribers List"),
-                    subtitle = tr("${state.kpis.totalSubscribers} مشترك مسجل", "${state.kpis.totalSubscribers} subscribers"),
+                    // Phase 7C.2-E.3-C.1: same scoped source the subscribers screen renders
+                    // (state.subscribers is company-scoped in applySnapshotToUiState).
+                    subtitle = tr("${state.subscribers.size} مشترك مسجل", "${state.subscribers.size} subscribers"),
                     icon = Icons.Filled.People,
                     tint = CyanPrimary,
                     testTag = "hub_all_subscribers",

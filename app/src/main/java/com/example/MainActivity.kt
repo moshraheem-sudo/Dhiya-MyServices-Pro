@@ -319,7 +319,11 @@ private fun AuthenticatedErpShell(
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
-                if (!useRail && isTopLevelRoute) {
+                // Phase 7C.2-E.3-C.1: center FAB suppressed on Devices — that screen
+                // already has a header add-device button, and the centered FAB
+                // overlapped the empty-state add button (short-content geometry).
+                // Quick actions remain one tap away on the other three tabs.
+                if (!useRail && isTopLevelRoute && currentRoute != AppRoutes.DEVICES) {
                     FloatingActionButton(
                         onClick = { showQuickActions = true },
                         shape = CircleShape,
@@ -439,7 +443,7 @@ private fun AuthenticatedErpShell(
                                 viewModel = mainVm,
                                 onNavigate = { route -> navController.navigate(route) },
                                 onJumpToSubscribersFilter = { filter ->
-                                    mainVm.setSubscriberFilter(filter)
+                                    mainVm.jumpToSubscribersFilter(filter)
                                     navigateToTab(AppRoutes.SUBSCRIBERS)
                                 },
                                 onOpenGlobalSearch = { initial ->
@@ -474,7 +478,7 @@ private fun AuthenticatedErpShell(
                                 state = state,
                                 onNavigate = { route -> navController.navigate(route) },
                                 onJumpToSubscribersFilter = { filter ->
-                                    mainVm.setSubscriberFilter(filter)
+                                    mainVm.jumpToSubscribersFilter(filter)
                                     navigateToTab(AppRoutes.SUBSCRIBERS)
                                 },
                                 onOpenVoiceGlobalSearch = { spoken ->
@@ -553,7 +557,7 @@ private fun AuthenticatedErpShell(
                                 state = state,
                                 viewModel = mainVm,
                                 onJumpToSubscribers = { filter ->
-                                    mainVm.setSubscriberFilter(filter)
+                                    mainVm.jumpToSubscribersFilter(filter)
                                     navigateToTab(AppRoutes.SUBSCRIBERS)
                                 },
                                 onBack = { navController.popBackStack() }
@@ -634,7 +638,7 @@ private fun AuthenticatedErpShell(
             onDismiss = { showGlobalSearch = false },
             onNavigate = { route -> navController.navigate(route) },
             onOpenSubscriberFilter = { filter ->
-                mainVm.setSubscriberFilter(filter)
+                mainVm.jumpToSubscribersFilter(filter)
                 navigateToTab(AppRoutes.SUBSCRIBERS)
             }
         )

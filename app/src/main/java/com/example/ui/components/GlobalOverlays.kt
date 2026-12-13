@@ -437,8 +437,8 @@ fun HelpAndSupportDialog(onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     tr(
-                        "تواصل مباشرة مع فريق دعم MyServices Pro v3.0.38 للاستفسار عن ربط السيرفرات (SAS4 / MikroTik / FTTH) أو إدارة الرخص:",
-                        "Contact MyServices Pro v3.0.38 support for SAS4, MikroTik, FTTH integration or licensing:"
+                        "تواصل مباشرة مع فريق دعم MyServices Pro v${com.example.BuildConfig.VERSION_NAME} للاستفسار عن ربط السيرفرات (SAS4 / MikroTik / FTTH) أو إدارة الرخص:",
+                        "Contact MyServices Pro v${com.example.BuildConfig.VERSION_NAME} support for SAS4, MikroTik, FTTH integration or licensing:"
                     ),
                     style = MaterialTheme.typography.bodySmall
                 )

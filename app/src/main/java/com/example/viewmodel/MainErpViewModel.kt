@@ -886,6 +886,14 @@ class MainErpViewModel(
     fun clearMessages() { _uiState.update { it.copy(snackbarMessage = null, errorMessage = null) } }
     fun setSubscriberFilter(filter: SubscriberFilter) { _uiState.update { it.copy(selectedSubscriberFilter = filter) } }
 
+    /** Phase 7C.2-E.3-C.1: external jump (More hub / dashboard / global search /
+     * free-users) — sets the filter AND resets the screen's local list state via
+     * [MainErpUiState.subscriberListResetKey], guaranteeing both entry points
+     * render the same company-scoped list. In-screen chips use [setSubscriberFilter]. */
+    fun jumpToSubscribersFilter(filter: SubscriberFilter) {
+        _uiState.update { it.copy(selectedSubscriberFilter = filter, subscriberListResetKey = it.subscriberListResetKey + 1) }
+    }
+
     fun selectCompany(companyId: String, combined: Boolean) = viewModelScope.launch { prefsRepo.updateActiveCompany(companyId, combined) }
     fun selectPageRole(role: String) = viewModelScope.launch {
         prefsRepo.updateActivePageRole(role)

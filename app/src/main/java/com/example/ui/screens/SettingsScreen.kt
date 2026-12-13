@@ -635,7 +635,7 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(tr("الإصدار", "Version"), modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                             Spacer(modifier = Modifier.width(8.dp))
-                            StatusPill(text = "v3.0.38", color = CyanPrimary)
+                            StatusPill(text = "v${com.example.BuildConfig.VERSION_NAME}", color = CyanPrimary)
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

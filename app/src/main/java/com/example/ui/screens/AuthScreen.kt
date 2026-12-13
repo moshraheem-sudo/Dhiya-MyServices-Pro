@@ -324,7 +324,7 @@ fun AuthScreen(
                     Text(tr("سياسة الخصوصيّة", "Privacy Policy"), style = MaterialTheme.typography.labelMedium, color = CyanPrimary, maxLines = 1, softWrap = false)
                 }
                 Text(
-                    " · v3.0.38 • جميع الحقوق محفوظة",
+                    " · v${com.example.BuildConfig.VERSION_NAME} • جميع الحقوق محفوظة",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.CenterVertically).padding(horizontal = 4.dp),

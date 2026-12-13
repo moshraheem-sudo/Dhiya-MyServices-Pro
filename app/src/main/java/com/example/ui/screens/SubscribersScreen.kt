@@ -112,17 +112,22 @@ fun SubscribersScreen(
     editRequestKey: Int = 0
 ) {
     val context = LocalContext.current
-    var searchQuery by remember { mutableStateOf("") }
+    // Phase 7C.2-E.3-C.1: local list state is keyed by company + jump reset key so a
+    // stale search/package/manager selection from another company (or a previous
+    // tab visit) can never filter the scoped list to a bogus empty state. The
+    // Subscribers tab and the More-hub jump both land here with this reset applied.
+    val listResetKey = "${state.activeCompany?.id.orEmpty()}:${state.subscriberListResetKey}"
+    var searchQuery by remember(listResetKey) { mutableStateOf("") }
     var sortBy by remember { mutableStateOf(SubscriberSort.EXPIRY_DATE) }
     var sortAsc by remember { mutableStateOf(true) }
     var sortMenuOpen by remember { mutableStateOf(false) }
-    var selectedPkgId by remember { mutableStateOf<String?>(null) }
-    var selectedMgrId by remember { mutableStateOf<String?>(null) }
+    var selectedPkgId by remember(listResetKey) { mutableStateOf<String?>(null) }
+    var selectedMgrId by remember(listResetKey) { mutableStateOf<String?>(null) }
     var pkgMenuOpen by remember { mutableStateOf(false) }
     var mgrMenuOpen by remember { mutableStateOf(false) }
     var expandAll by remember { mutableStateOf(false) }
     var pageSize by remember { mutableIntStateOf(10) }
-    var currentPage by remember { mutableIntStateOf(0) }
+    var currentPage by remember(listResetKey) { mutableIntStateOf(0) }
     var showAddEditDialog by remember(openAddDialogTrigger) { mutableStateOf(openAddDialogTrigger > 0) }
     var editingSubscriber by remember { mutableStateOf<Subscriber?>(null) }
     // Phase 7D.2: open the selected subscriber's prefilled editor directly
@@ -153,46 +158,15 @@ fun SubscribersScreen(
     val managers = remember(state.teamMembers) { state.teamMembers.filter { it.role == TeamRole.SUB_MANAGER.name } }
 
     val filtered = remember(state.subscribers, state.selectedSubscriberFilter, searchQuery, sortBy, sortAsc, selectedPkgId, selectedMgrId) {
-        val base = state.subscribers.filter { sub ->
-            val matchesFilter = when (state.selectedSubscriberFilter) {
-                SubscriberFilter.ALL -> true
-                SubscriberFilter.ACTIVE -> sub.status == SubscriberStatus.ACTIVE.name
-                SubscriberFilter.EXPIRING -> sub.status == SubscriberStatus.EXPIRING.name
-                SubscriberFilter.EXPIRED -> sub.status == SubscriberStatus.EXPIRED.name
-                SubscriberFilter.ONLINE -> sub.online
-                SubscriberFilter.OFFLINE -> !sub.online
-                SubscriberFilter.WITHOUT_INTERNET -> sub.withoutInternet
-                SubscriberFilter.WITH_DEBT -> sub.debtAmount > 0.0
-                SubscriberFilter.WITH_CREDIT -> sub.creditBalance > 0.0
-                SubscriberFilter.NEGLECTED -> sub.neglected
-                SubscriberFilter.DISABLED -> sub.status == SubscriberStatus.DISABLED.name
-                SubscriberFilter.SUSPENDED -> sub.status == SubscriberStatus.SUSPENDED.name
-                SubscriberFilter.INACTIVE -> sub.status == SubscriberStatus.INACTIVE.name
-                SubscriberFilter.TELEGRAM_LINKED -> sub.telegramLinked
-                SubscriberFilter.FREE_TRIAL -> sub.isFreeTrial
-            }
-            val matchesPkg = selectedPkgId == null || sub.packageId == selectedPkgId
-            val matchesMgr = selectedMgrId == null || sub.managerId == selectedMgrId
-            val q = searchQuery.trim().lowercase()
-            val matchesSearch = q.isEmpty() ||
-                sub.fullName.lowercase().contains(q) ||
-                sub.username.lowercase().contains(q) ||
-                sub.phone.lowercase().contains(q) ||
-                sub.area.orEmpty().lowercase().contains(q)
-            matchesFilter && matchesPkg && matchesMgr && matchesSearch
-        }
-        val sorted = when (sortBy) {
-            SubscriberSort.EXPIRY_DATE -> base.sortedBy { it.expiryDateMillis }
-            SubscriberSort.REMAINING_DAYS -> base.sortedBy { it.remainingDays }
-            SubscriberSort.DEBT -> base.sortedBy { it.debtAmount }
-            SubscriberSort.NAME -> base.sortedBy { it.fullName }
-            SubscriberSort.USERNAME -> base.sortedBy { it.username }
-            SubscriberSort.PACKAGE -> base.sortedBy { it.packageName }
-            SubscriberSort.PHONE -> base.sortedBy { it.phone }
-            SubscriberSort.USAGE -> base.sortedBy { it.downloadGb + it.uploadGb }
-            SubscriberSort.PRICE -> base.sortedBy { it.packagePrice }
-        }
-        if (sortAsc) sorted else sorted.reversed()
+        com.example.viewmodel.SubscriberListFilter.apply(
+            subscribers = state.subscribers,
+            filter = state.selectedSubscriberFilter,
+            query = searchQuery,
+            packageId = selectedPkgId,
+            managerId = selectedMgrId,
+            sortBy = sortBy,
+            sortAsc = sortAsc
+        )
     }
 
     val totalPages = ((filtered.size + pageSize - 1) / pageSize).coerceAtLeast(1)

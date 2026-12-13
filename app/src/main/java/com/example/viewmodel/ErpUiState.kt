@@ -166,6 +166,10 @@ data class MainErpUiState(
     val kpis: DashboardKpis = DashboardKpis(),
     val unreadNotificationsCount: Int = 0,
     val selectedSubscriberFilter: SubscriberFilter = SubscriberFilter.ALL,
+    /** Phase 7C.2-E.3-C.1: bumped by external jumps (hub/dashboard/search) so the
+     * subscribers screen resets its local search/package/manager/page state and
+     * can never show a stale filtered-empty list for the scoped company. */
+    val subscriberListResetKey: Int = 0,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null,
     val probeResults: Map<String, String> = emptyMap(),

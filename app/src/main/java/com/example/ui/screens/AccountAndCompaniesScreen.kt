@@ -353,8 +353,8 @@ fun AccountAndCompaniesScreen(
             text = {
                 Text(
                     tr(
-                        "MyServices Pro ERP v3.0.38\n\n• لإدارة الشبكات اللاسلكية والألياف الضوئية والمحاسبة المتكاملة.\n• لفحص أجهزة MikroTik/Ubiquiti تأكد من الاتصال بالشبكة المحلية أو VPN (قراءة فقط).\n• للنسخ الاحتياطي، صدّر ملف JSON دورياً من الإعدادات (خالي من كلمات المرور والمفاتيح).",
-                        "MyServices Pro ERP v3.0.38\n• Manage Wireless/FTTH subscribers, finance ledger & inventory.\n• Use same LAN or VPN for local read-only device probing."
+                        "MyServices Pro ERP v${com.example.BuildConfig.VERSION_NAME}\n\n• لإدارة الشبكات اللاسلكية والألياف الضوئية والمحاسبة المتكاملة.\n• لفحص أجهزة MikroTik/Ubiquiti تأكد من الاتصال بالشبكة المحلية أو VPN (قراءة فقط).\n• للنسخ الاحتياطي، صدّر ملف JSON دورياً من الإعدادات (خالي من كلمات المرور والمفاتيح).",
+                        "MyServices Pro ERP v${com.example.BuildConfig.VERSION_NAME}\n• Manage Wireless/FTTH subscribers, finance ledger & inventory.\n• Use same LAN or VPN for local read-only device probing."
                     )
                 )
             },
