@@ -40,6 +40,24 @@ object ProductionReadOnlyGuard {
         "ont_optical_read"
     )
 
+    private val routerOsPaths = setOf(
+        "/rest/system/resource", "/rest/system/identity", "/rest/interface",
+        "/rest/ppp/active", "/rest/interface/wireless/registration-table",
+        "/rest/interface/wifi/registration-table"
+    )
+
+    fun allowsRouterOsGet(host: String, scheme: String, port: Int, path: String, readOnly: Boolean): Boolean {
+        if (!readOnly || path !in routerOsPaths || port !in 1..65535) return false
+        if (scheme != "https" && scheme != "http") return false
+        val target = host.trim()
+        if (!target.matches(Regex("[A-Za-z0-9.-]+"))) return false
+        if (scheme == "http" && target.first().isDigit()) {
+            val parts = target.split('.')
+            if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 || it.toInt().toString() != it }) return false
+        }
+        return validateProductionDeviceTarget(target, scheme == "https").isSuccess
+    }
+
     private val READ_ONLY_HTTP_METHODS: Set<String> = setOf("GET", "HEAD")
 
     fun isReadOnlyRelayOperation(operation: String?): Boolean =

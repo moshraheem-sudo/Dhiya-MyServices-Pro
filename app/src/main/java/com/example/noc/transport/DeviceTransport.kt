@@ -1,5 +1,6 @@
 package com.example.noc.transport
 
+import com.example.core.security.ProductionReadOnlyGuard
 import com.example.noc.adapters.ManagementAccessGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -123,7 +124,7 @@ object DeviceAddressPolicy {
     fun isLoopback(host: String): Boolean = host.trim() == "127.0.0.1" || host.trim().equals("localhost", true)
     fun guardDirect(host: String, useHttpsOrTunnel: Boolean): Result<String> =
         if (isLoopback(host) || isPrivateV4(host)) Result.success(host.trim())
-        else ManagementAccessGuard.validateReadOnlyTarget(host, useHttpsOrTunnel)
+        else ProductionReadOnlyGuard.validateProductionDeviceTarget(host, useHttpsOrTunnel)
 }
 
 class DirectDeviceTransport(
@@ -144,7 +145,11 @@ class DirectDeviceTransport(
             val parts = basicAuth.split(":", limit = 2)
             reqBuilder.header("Authorization", Credentials.basic(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "" }))
         }
-        val resp = httpClient.newCall(reqBuilder.build()).execute()
+        if (DeviceAddressPolicy.guardDirect(host, useHttps).isFailure) return@withContext null
+        val request = reqBuilder.build()
+        if (!ProductionReadOnlyGuard.isReadOnlyHttpMethod(request.method)) return@withContext null
+        val resp = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            .newCall(request).execute()
         resp.use { HttpExchangeOutcome(it.code, it.body?.string().orEmpty(), System.currentTimeMillis() - start) }
     }
 

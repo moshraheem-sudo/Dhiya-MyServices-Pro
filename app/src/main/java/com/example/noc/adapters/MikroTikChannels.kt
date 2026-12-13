@@ -1,5 +1,6 @@
 package com.example.noc.adapters
 
+import com.example.core.security.ProductionReadOnlyGuard
 import com.example.noc.contracts.CompanyApiOutcome
 import com.example.noc.contracts.MikroTikProtocolKind
 import com.example.noc.contracts.MikroTikTransportChannel
@@ -81,7 +82,7 @@ class MikroTikRestTransportChannel(
         handle: RouterOsCredentialHandle,
         secret: String
     ): CompanyApiOutcome<RouterOsSystemIdentity> = withContext(Dispatchers.IO) {
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(handle.host, useHttps || schemeOverride == "http")
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(handle.host, (schemeOverride ?: if (useHttps) "https" else "http") == "https")
         if (guard.isFailure) {
             return@withContext CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked host")
         }
@@ -115,13 +116,14 @@ class MikroTikRestTransportChannel(
         handle: RouterOsCredentialHandle,
         secret: String
     ): CompanyApiOutcome<List<PppoeSession>> = withContext(Dispatchers.IO) {
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(handle.host, useHttps || schemeOverride == "http")
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(handle.host, (schemeOverride ?: if (useHttps) "https" else "http") == "https")
         if (guard.isFailure) {
             return@withContext CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked host")
         }
         when (val res = executeGet(handle, secret, "/rest/ppp/active")) {
             is CompanyApiOutcome.Success -> {
                 val parsed = parseRestPppActive(res.data, handle.host)
+                    ?: return@withContext CompanyApiOutcome.TransportFailure("Invalid RouterOS active session response")
                 CompanyApiOutcome.Success(parsed, res.latencyMs)
             }
             is CompanyApiOutcome.Unauthorized -> res
@@ -159,16 +161,16 @@ class MikroTikRestTransportChannel(
         val resRaw = (executeGet(handle, secret, "/rest/system/resource") as? CompanyApiOutcome.Success)?.data
         val resObj = resRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
 
+        val unsupported = mutableListOf<String>()
         val interfaces = when (val ifaceOut = executeGet(handle, secret, "/rest/interface")) {
             is CompanyApiOutcome.Success -> parseRestInterfaces(ifaceOut.data)
-            else -> emptyList()
+            else -> { unsupported.add("interface counters unavailable"); emptyList() }
         }
         val sessions = when (val sessOut = fetchActivePppoeSessions(handle, secret)) {
             is CompanyApiOutcome.Success -> sessOut.data
-            else -> emptyList()
+            else -> { unsupported.add("active sessions unavailable"); emptyList() }
         }
 
-        val unsupported = mutableListOf<String>()
         val wireless = when (val legacyW = executeGet(handle, secret, "/rest/interface/wireless/registration-table")) {
             is CompanyApiOutcome.Success -> parseRestWireless(legacyW.data)
             else -> when (val wifiWave = executeGet(handle, secret, "/rest/interface/wifi/registration-table")) {
@@ -202,9 +204,13 @@ class MikroTikRestTransportChannel(
         if (handle.username.isBlank() || secret.isBlank()) {
             return CompanyApiOutcome.Unconfigured("أدخل اسم المستخدم وكلمة المرور للوصول إلى RouterOS REST")
         }
+        val scheme = schemeOverride ?: if (useHttps) "https" else "http"
+        if (!ProductionReadOnlyGuard.allowsRouterOsGet(handle.host, scheme, handle.port, path, handle.useReadOnlyEnforced)) {
+            return CompanyApiOutcome.Unauthorized(403, "RouterOS read denied")
+        }
         if (transport != null) {
             val tls = schemeOverride?.let { it == "https" } ?: useHttps
-            val guard = ManagementAccessGuard.validateReadOnlyTarget(handle.host, tls)
+            val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(handle.host, tls)
             if (guard.isFailure) {
                 return CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked host")
             }
@@ -227,7 +233,6 @@ class MikroTikRestTransportChannel(
                 CompanyApiOutcome.TransportFailure(e.localizedMessage ?: "Connection timeout")
             }
         }
-        val scheme = schemeOverride ?: if (useHttps) "https" else "http"
         val url = "$scheme://${handle.host.trim()}:${handle.port}$path"
         val start = System.currentTimeMillis()
         return try {
@@ -237,7 +242,7 @@ class MikroTikRestTransportChannel(
                 .header("Authorization", Credentials.basic(handle.username.trim(), secret))
                 .header("Accept", "application/json")
                 .build()
-            client.newCall(req).execute().use { resp ->
+            client.newBuilder().followRedirects(false).followSslRedirects(false).build().newCall(req).execute().use { resp ->
                 val elapsed = System.currentTimeMillis() - start
                 val body = resp.body?.string().orEmpty()
                 when {
@@ -278,14 +283,14 @@ class MikroTikRestTransportChannel(
             }
         }
 
-        internal fun parseRestPppActive(json: String, nasHost: String): List<PppoeSession> {
-            val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        internal fun parseRestPppActive(json: String, nasHost: String): List<PppoeSession>? {
+            val arr = runCatching { JSONArray(json) }.getOrNull() ?: return null
             val now = System.currentTimeMillis()
             return buildList {
                 for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
+                    val o = arr.optJSONObject(i) ?: return null
                     val user = o.optString("name", "").trim()
-                    if (user.isBlank()) continue
+                    if (user.isBlank()) return null
                     val uptimeSec = parseRouterOsDurationSeconds(o.optString("uptime", "0s"))
                     val sid = o.optString(".id", "ros_${user}_$i")
                     add(
@@ -409,7 +414,7 @@ class MikroTikBinaryApiChannel(
     ): CompanyApiOutcome<MikroTikTelemetryBundle> = withContext(Dispatchers.IO) {
         val useTls = handle.protocolKind == MikroTikProtocolKind.BINARY_API_TLS_8729 ||
             protocolKind == MikroTikProtocolKind.BINARY_API_TLS_8729
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(handle.host, useTls)
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(handle.host, useTls)
         if (guard.isFailure) {
             return@withContext CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked host")
         }
