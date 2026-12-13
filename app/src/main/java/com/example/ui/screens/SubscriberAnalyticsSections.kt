@@ -203,13 +203,28 @@ internal fun SubscriberThroughputAnalyticsCard(
     session: PppoeSession?,
     modifier: Modifier = Modifier
 ) {
-    val points = data.scopedPoints
+    val points = data.throughputPoints
+    val router = session?.takeIf { it.sessionId.startsWith("ros:") }
     AnalyticsCardShell(
         title = tr("السرعة الحية (Mbps)", "Live Throughput (Mbps)"),
         freshness = data.throughputFreshness,
         modifier = modifier
     ) {
-        if (points.size < 2) {
+        if (router != null) {
+            val missing = router.lastQuality == com.example.noc.model.TelemetryQuality.MISSING_INTERIM
+            ReferenceKeyValueRow(tr("واجهة الجلسة", "Session interface"),
+                if (missing) tr("لا توجد مطابقة مؤكدة", "No verified match") else "<pppoe-${router.username}>")
+            if (!missing) {
+                val down = com.example.noc.engine.AccountingAndCounterEngine.formatBytesCompact(router.totalDownloadBytes)
+                val up = com.example.noc.engine.AccountingAndCounterEngine.formatBytesCompact(router.totalUploadBytes)
+                ReferenceKeyValueRow(tr("عداد الواجهة ↓ / ↑", "Interface counters ↓ / ↑"), "$down / $up")
+            }
+            ReferenceKeyValueRow(tr("آخر قراءة", "Last reading"),
+                java.text.DateFormat.getDateTimeInstance().format(java.util.Date(router.lastInterimMillis)))
+        }
+        if (points.size == 1 && router != null) {
+            ReferenceKeyValueRow(tr("الحالي ↓ / ↑", "Current ↓ / ↑"), "${formatMbps(points.last().rxMbps)} / ${formatMbps(points.last().txMbps)}")
+        } else if (points.size < 2) {
             AnalyticsEmptyState(tr("لا توجد قياسات سرعة مسجلة لهذا المشترك", "No throughput measurements recorded for this subscriber"))
         } else {
             AnalyticsLineChart(
@@ -236,13 +251,13 @@ internal fun SubscriberThroughputAnalyticsCard(
                 "${formatMbps(points.map { it.rxMbps }.average())} / ${formatMbps(points.map { it.txMbps }.average())}"
             )
         }
-        if (data.bindingRxMbps != null) {
+        if (router == null && data.bindingRxMbps != null) {
             ReferenceKeyValueRow(
                 tr("آخر قياس مرتبط ↓ / ↑", "Last bound ↓ / ↑"),
                 "${formatMbps(data.bindingRxMbps)} / ${formatMbps(data.bindingTxMbps ?: 0.0)}"
             )
         }
-        if (session != null && session.uptimeSeconds > 0L) {
+        if (router == null && session != null && session.uptimeSeconds > 0L) {
             val avgDown = session.totalDownloadBytes * 8.0 / session.uptimeSeconds / 1_000_000.0
             val avgUp = session.totalUploadBytes * 8.0 / session.uptimeSeconds / 1_000_000.0
             ReferenceKeyValueRow(tr("متوسط الجلسة ↓ / ↑", "Session avg ↓ / ↑"), "${formatMbps(avgDown)} / ${formatMbps(avgUp)}")

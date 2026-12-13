@@ -274,8 +274,8 @@ class MikroTikRestTransportChannel(
                             type = o.optString("type", "ether"),
                             running = o.optString("running", "false").equals("true", true),
                             disabled = o.optString("disabled", "false").equals("true", true),
-                            rxBytes = o.optString("rx-byte", "0").toLongOrNull() ?: 0L,
-                            txBytes = o.optString("tx-byte", "0").toLongOrNull() ?: 0L,
+                            rxBytes = o.optString("rx-byte").toLongOrNull() ?: -1L,
+                            txBytes = o.optString("tx-byte").toLongOrNull() ?: -1L,
                             linkDowns = o.optString("link-downs", "0").toIntOrNull() ?: 0
                         )
                     )
@@ -463,15 +463,19 @@ class MikroTikBinaryApiChannel(
                             type = s.attrs["type"] ?: "ether",
                             running = s.attrs["running"] == "true",
                             disabled = s.attrs["disabled"] == "true",
-                            rxBytes = s.attrs["rx-byte"]?.toLongOrNull() ?: 0L,
-                            txBytes = s.attrs["tx-byte"]?.toLongOrNull() ?: 0L,
+                            rxBytes = s.attrs["rx-byte"]?.toLongOrNull() ?: -1L,
+                            txBytes = s.attrs["tx-byte"]?.toLongOrNull() ?: -1L,
                             linkDowns = s.attrs["link-downs"]?.toIntOrNull() ?: 0
                         )
                     }
 
                 // /ppp/active/print
                 val now = System.currentTimeMillis()
-                val pppSessions = executeCommand(inp, out, listOf("/ppp/active/print"))
+                val replies = executeCommand(inp, out, listOf("/ppp/active/print"))
+                val unavailable = replies.lastOrNull()?.type != "!done" || replies.any {
+                    it.type == "!trap" || (it.type == "!re" && it.attrs["name"].isNullOrBlank())
+                }
+                val pppSessions = (if (unavailable) emptyList() else replies)
                     .filter { it.type == "!re" }
                     .mapIndexedNotNull { idx, s ->
                         val user = s.attrs["name"].orEmpty()
@@ -501,6 +505,7 @@ class MikroTikBinaryApiChannel(
                     }
 
                 val unsupported = mutableListOf<String>()
+                if (unavailable) unsupported.add("active sessions unavailable")
                 val wirelessSentences = executeCommand(inp, out, listOf("/interface/wireless/registration-table/print"))
                 val wireless = if (wirelessSentences.any { it.type == "!trap" } || wirelessSentences.none { it.type == "!re" }) {
                     val wifiSentences = executeCommand(inp, out, listOf("/interface/wifi/registration-table/print"))

@@ -464,7 +464,7 @@ fun SubscriberWorkspaceScreen(
                     boundPon = boundPon,
                     boundBox = boundBox,
                     boundOnu = boundOnu,
-                    nodeHistory = nodeHistory,
+                    nodeHistory = if (session?.sessionId?.startsWith("ros:") == true) analytics.throughputPoints.takeLast(18) else nodeHistory,
                     opticalHistory = opticalHistory,
                     healthAssessment = healthAssessment,
                     canManageTopology = state.rolePermissions.canManageNocTopology || state.rolePermissions.canAddSubscribers,

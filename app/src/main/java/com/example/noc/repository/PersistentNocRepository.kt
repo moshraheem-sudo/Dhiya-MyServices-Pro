@@ -596,6 +596,33 @@ class PersistentNocRepository(
         return entity.toDomain() to KeystoreCredentialVault.decryptSecret(entity.encryptedSecret)
     }
 
+    /** Only replaces this NAS's measured RouterOS cache. No subscriber or topology writes. */
+    suspend fun recordRouterSnapshot(
+        company: String, nas: String, sessions: List<PppoeSession>,
+        bundle: com.example.noc.adapters.MikroTikTelemetryBundle, subscribers: List<Subscriber>,
+        observedAt: Long
+    ): Int {
+        if ("active sessions unavailable" in bundle.unsupportedFeatures) return 0
+        suspend fun store(): Int {
+            val old = dao.routerSessions(company, nas).map { it.toDomain() }
+            if (old.any { it.lastInterimMillis > observedAt }) return 0
+            val rows = com.example.noc.engine.RouterSubscriberTraffic.snapshot(
+                company, nas, sessions, bundle.interfaces, subscribers, old
+            )
+            dao.clearRouterSnapshot(company, nas)
+            if (rows.isNotEmpty()) dao.upsertSessions(rows.map { it.session.toEntity() })
+            val points = rows.mapNotNull { it.rate }.map {
+                it.toEntity(id = "rate_${it.nodeId}_${it.timestampMillis}", companyId = company)
+            }
+            if (points.isNotEmpty()) {
+                dao.insertTelemetryPoints(points)
+                dao.pruneTelemetryOlderThan(observedAt - 7L * 86_400_000L)
+            }
+            return points.size
+        }
+        return if (database != null) database.withTransaction { store() } else store()
+    }
+
     suspend fun recordMeasuredTelemetry(
         companyId: String,
         updatedNodes: List<NocNode>,

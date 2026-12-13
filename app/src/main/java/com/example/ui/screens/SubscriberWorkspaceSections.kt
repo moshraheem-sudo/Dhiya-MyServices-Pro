@@ -291,7 +291,10 @@ internal fun WorkspaceTopologyAndTelemetryCard(
         )
         WorkspaceKeyValueRow(
             tr("الاستهلاك", "Traffic Counters"),
-            if (session != null) {
+            if (session?.sessionId?.startsWith("ros:") == true &&
+                session.lastQuality == com.example.noc.model.TelemetryQuality.MISSING_INTERIM) {
+                tr("عدادات الواجهة غير متاحة", "Interface counters unavailable")
+            } else if (session != null) {
                 "↓ ${AccountingAndCounterEngine.formatBytesCompact(session.totalDownloadBytes)} · ↑ ${AccountingAndCounterEngine.formatBytesCompact(session.totalUploadBytes)}"
             } else {
                 "↓ ${subscriber.downloadGb} GB · ↑ ${subscriber.uploadGb} GB"

@@ -90,7 +90,8 @@ object SubscriberAnalyticsEngine {
         val remoteFailureDetail: String?,
         val opticalReadings: List<OpticalReadingSample>,
         val opticalFreshness: DataFreshness,
-        val topologySegments: List<TopologySegment>
+        val topologySegments: List<TopologySegment>,
+        val throughputPoints: List<TelemetryPoint> = scopedPoints
     )
 
     fun resolve(
@@ -121,18 +122,25 @@ object SubscriberAnalyticsEngine {
 
         val scopedPoints = cpeNode?.let { node -> scopedTelemetryPoints(state, node) } ?: emptyList()
 
+        val router = session?.takeIf { it.sessionId.startsWith("ros:") && it.subscriberId == subscriber.id }
+        val traffic = if (router != null) {
+            val key = RouterSubscriberTraffic.historyKey(router)
+            state.telemetryHistory.filter { it.nodeId == key && it.source == TelemetrySource.ROUTEROS_API_RO }
+                .distinctBy { it.timestampMillis }.sortedBy { it.timestampMillis }
+        } else scopedPoints
+
         // --- Consumption buckets ---
-        val fromSamples = scopedPoints.size >= 2
+        val fromSamples = traffic.size >= 2
         val dailyBuckets: List<ConsumptionBucket>
         val weeklyBuckets: List<ConsumptionBucket>
         val monthlyBuckets: List<ConsumptionBucket>
         if (fromSamples) {
-            dailyBuckets = integrateBuckets(scopedPoints, BucketPeriod.DAY, timeZone)
-            weeklyBuckets = integrateBuckets(scopedPoints, BucketPeriod.WEEK, timeZone)
-            monthlyBuckets = integrateBuckets(scopedPoints, BucketPeriod.MONTH, timeZone)
+            dailyBuckets = integrateBuckets(traffic, BucketPeriod.DAY, timeZone)
+            weeklyBuckets = integrateBuckets(traffic, BucketPeriod.WEEK, timeZone)
+            monthlyBuckets = integrateBuckets(traffic, BucketPeriod.MONTH, timeZone)
         } else {
             // Honest fallback: the session's own current-period counters only.
-            dailyBuckets = session?.let {
+            dailyBuckets = session?.takeIf { router == null }?.let {
                 listOf(
                     ConsumptionBucket(
                         startMillis = bucketStart(nowMillis, BucketPeriod.DAY, timeZone),
@@ -142,7 +150,7 @@ object SubscriberAnalyticsEngine {
                 )
             } ?: emptyList()
             weeklyBuckets = emptyList()
-            monthlyBuckets = session?.let {
+            monthlyBuckets = session?.takeIf { router == null }?.let {
                 listOf(
                     ConsumptionBucket(
                         startMillis = bucketStart(nowMillis, BucketPeriod.MONTH, timeZone),
@@ -209,7 +217,8 @@ object SubscriberAnalyticsEngine {
             companyId = companyId,
             cpeNode = cpeNode,
             scopedPoints = scopedPoints,
-            throughputFreshness = deriveFreshness(scopedPoints, nowMillis),
+            throughputPoints = traffic,
+            throughputFreshness = deriveFreshness(traffic, nowMillis),
             bindingRxMbps = binding?.takeIf { it.lastMeasuredAtMillis > 0L }?.lastMeasuredRxMbps,
             bindingTxMbps = binding?.takeIf { it.lastMeasuredAtMillis > 0L }?.lastMeasuredTxMbps,
             bindingMeasuredAtMillis = binding?.lastMeasuredAtMillis ?: 0L,
@@ -244,7 +253,9 @@ object SubscriberAnalyticsEngine {
         state.sessions
             .filter {
                 it.companyId == subscriber.companyId &&
-                    (it.subscriberId == subscriber.id || it.username.equals(subscriber.username, ignoreCase = true))
+                    (it.subscriberId == subscriber.id && subscriber.id.isNotBlank() ||
+                        !it.sessionId.startsWith("ros:") && subscriber.username.isNotBlank() &&
+                        it.username.equals(subscriber.username, ignoreCase = true))
             }
             .sortedWith(
                 compareByDescending<PppoeSession> { it.status == PppoeSessionStatus.ACTIVE }

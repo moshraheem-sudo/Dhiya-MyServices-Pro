@@ -352,7 +352,7 @@ private fun SavedCredentialsSectionCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MikroTikMultiProtocolCollectorCard(state: MainErpUiState, viewModel: MainErpViewModel) {
-    var host by remember { mutableStateOf("10.250.0.1") }
+    var host by remember { mutableStateOf("") }
     var protocol by remember { mutableStateOf(ManagementProtocol.ROUTEROS_REST) }
     var portText by remember(protocol) {
         mutableStateOf(
@@ -363,13 +363,29 @@ private fun MikroTikMultiProtocolCollectorCard(state: MainErpUiState, viewModel:
             }
         )
     }
-    var username by remember { mutableStateOf("noc_readonly") }
-    var password by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var password by remember(host, protocol, portText, username) { mutableStateOf("") }
 
     ErpCard(modifier = Modifier.fillMaxWidth(), accentColor = CyanPrimary) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Filled.Router, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(20.dp))
             Text(tr("جامع MikroTik متعدد القنوات (قراءة فقط)", "MikroTik REST & Binary Collector (RO)"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        }
+        Text(tr("احفظ حساب قراءة فقط للشركة، ثم اختره في الوضع الحي. تُجمع ثلاث قراءات لرسم سرعة جلسات PPPoE.",
+            "Save a company read-only profile, then select it in Live mode. Three samples chart PPPoE rates."),
+            style = MaterialTheme.typography.bodySmall)
+        state.noc.credentialProfiles.filter {
+            it.hasStoredSecret && it.readOnlyEnforced && it.companyId == state.activeCompany?.id &&
+                it.protocol in setOf(ManagementProtocol.ROUTEROS_REST, ManagementProtocol.ROUTEROS_API_TLS,
+                    ManagementProtocol.ROUTEROS_API_PLAIN)
+        }.forEach { profile ->
+            CompactButton(
+                text = tr("قياس · ", "Sample · ") + profile.label + " · " + profile.protocol.labelEn,
+                icon = Icons.Filled.NetworkCheck, enabled = state.rolePermissions.canRunNetworkProbes,
+                onClick = { viewModel.nocCollectMikroTikBundle(profile.host, profile.port, profile.protocol,
+                    profile.username, "", profileId = profile.id) },
+                modifier = Modifier.fillMaxWidth().testTag("router_sample_saved")
+            )
         }
         Spacer(modifier = Modifier.height(6.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -391,7 +407,7 @@ private fun MikroTikMultiProtocolCollectorCard(state: MainErpUiState, viewModel:
         CompactButton(
             text = tr("قراءة الموارد والواجهات وجلسات PPPoE", "Collect Resources, Interfaces & PPPoE"),
             icon = Icons.Filled.NetworkCheck,
-            enabled = state.rolePermissions.canRunNetworkProbes,
+            enabled = state.rolePermissions.canRunNetworkProbes && host.isNotBlank() && username.isNotBlank() && portText.toIntOrNull() in 1..65535,
             onClick = { viewModel.nocCollectMikroTikBundle(host, portText.toIntOrNull() ?: 443, protocol, username, password) },
             modifier = Modifier.fillMaxWidth().testTag("noc_probe_mikrotik_btn")
         )

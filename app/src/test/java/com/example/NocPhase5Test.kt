@@ -600,7 +600,10 @@ class NocPhase5Test {
         val restoredSnap = repo.observeLiveSnapshot().first()
         assertTrue(restoredSnap.olts.any { it.id == "olt_a" && it.companyId == "comp_a" })
         assertTrue(restoredSnap.monitoringProfiles.any { it.id == "mp_a" && it.companyId == "comp_a" })
-        assertEquals("SUPER_SECRET_PASSWORD_999", repo.resolveDecryptedSecret("cred_a"))
+        assertEquals(
+            "SUPER_SECRET_PASSWORD_999",
+            repo.resolveDecryptedSecret(restoredSnap.credentialProfiles.single { it.id == "cred_a" })
+        )
         assertTrue(restoredSnap.sites.any { it.id == "site_b" && it.companyId == "comp_b" })
     }
 

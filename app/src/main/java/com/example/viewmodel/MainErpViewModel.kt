@@ -2168,113 +2168,148 @@ class MainErpViewModel(
         bindNodeId = null
     )
 
+    private var routerSampling = false
+
     fun nocCollectMikroTikBundle(
         host: String,
         port: Int,
         protocol: ManagementProtocol,
         username: String,
         secret: String,
-        bindNodeId: String? = null
+        bindNodeId: String? = null,
+        profileId: String? = null
     ) = viewModelScope.launch {
-        val cid = activeCompanyIdForNoc()
-        val matchedCred = _uiState.value.noc.credentialProfiles.singleOrNull {
-            ProductionReadOnlyGuard.matchesProfile(it, cid, host, protocol, port) &&
-                it.username == username.trim()
+        if (routerSampling || !_uiState.value.rolePermissions.canRunNetworkProbes) return@launch
+        val cid = _uiState.value.activeCompany?.id ?: run {
+            _liveProbeLog.value = "اختر شركة واحدة أولاً"
+            return@launch
         }
-        val effectiveSecret = secret.ifBlank {
-            if (matchedCred != null && persistentNocRepo != null) {
-                persistentNocRepo.resolveDecryptedSecret(matchedCred)
-            } else ""
+        if (profileId != null && _nocWorkspaceMode.value != NocWorkspaceMode.LIVE_PERSISTENT) {
+            _liveProbeLog.value = "فعّل الوضع الحي أولاً · Select Live mode"
+            return@launch
         }
-        val handle = com.example.noc.contracts.RouterOsCredentialHandle(
-            host = host.trim(),
-            port = port,
-            protocolKind = when (protocol) {
-                ManagementProtocol.ROUTEROS_API_PLAIN -> MikroTikProtocolKind.BINARY_API_8728
-                ManagementProtocol.ROUTEROS_API_TLS -> MikroTikProtocolKind.BINARY_API_TLS_8729
-                else -> MikroTikProtocolKind.REST_V7_HTTPS
-            },
-            username = username.trim(),
-            useReadOnlyEnforced = true
-        )
-        val outcome = when (handle.protocolKind) {
-            MikroTikProtocolKind.REST_V7_HTTPS -> MikroTikRestTransportChannel().collectFullTelemetry(handle, effectiveSecret)
-            MikroTikProtocolKind.BINARY_API_8728 -> MikroTikBinaryApiChannel(MikroTikProtocolKind.BINARY_API_8728).collectFullTelemetry(handle, effectiveSecret)
-            MikroTikProtocolKind.BINARY_API_TLS_8729 -> MikroTikBinaryApiChannel(MikroTikProtocolKind.BINARY_API_TLS_8729).collectFullTelemetry(handle, effectiveSecret)
-            MikroTikProtocolKind.SNMP -> CompanyApiOutcome.Unconfigured("استخدم جامع SNMP لأهداف SNMP")
-        }
-        when (outcome) {
-            is CompanyApiOutcome.Success -> {
-                val b = outcome.data
-                val summary = buildString {
-                    appendLine("✓ ${b.identity.identityName} (${b.identity.boardName}) | RouterOS ${b.identity.routerOsVersion}")
-                    appendLine("CPU: ${b.identity.cpuLoadPct}% · Uptime: ${b.identity.uptimeText} · Latency: ${b.latencyMs}ms")
-                    appendLine("Interfaces: ${b.interfaces.size} (UP: ${b.interfaces.count { it.running }}) · Active PPPoE: ${b.activeSessions.size} · Wireless: ${b.wirelessStations.size}")
-                    if (b.unsupportedFeatures.isNotEmpty()) {
-                        appendLine("UNSUPPORTED: ${b.unsupportedFeatures.joinToString(", ")}")
-                    }
-                }.trim()
-                _liveProbeLog.value = summary
-                val repo = persistentNocRepo
-                if (repo != null && _nocWorkspaceMode.value == NocWorkspaceMode.LIVE_PERSISTENT) {
-                    val targetNode = bindNodeId?.let { id -> _uiState.value.noc.nodes.firstOrNull { it.id == id } }
-                        ?: _uiState.value.noc.nodes.firstOrNull { it.ipAddress.equals(host.trim(), ignoreCase = true) }
-                    val now = System.currentTimeMillis()
-                    val nodeToUpdate = targetNode?.copy(
-                        firmwareVersion = b.identity.routerOsVersion,
-                        rawReachable = true,
-                        state = NocNodeState.ONLINE,
-                        cpuPct = b.identity.cpuLoadPct,
-                        latencyMs = b.latencyMs.coerceAtLeast(1L),
-                        telemetrySource = TelemetrySource.ROUTEROS_API_RO,
-                        freshness = DataFreshness.MEASURED,
-                        lastPollMillis = now
-                    )
-                    val mappedSessions = b.activeSessions.map { s ->
-                        s.copy(
-                            companyId = cid,
-                            nasNodeId = targetNode?.id ?: host.trim(),
-                            siteId = targetNode?.siteId.orEmpty(),
-                            sectorId = targetNode?.sectorId
-                        )
-                    }
-                    repo.recordMeasuredTelemetry(
-                        companyId = cid,
-                        updatedNodes = listOfNotNull(nodeToUpdate),
-                        points = if (nodeToUpdate != null) listOf(
-                            TelemetryPoint(
-                                timestampMillis = now,
-                                nodeId = nodeToUpdate.id,
-                                rxMbps = nodeToUpdate.rxMbps,
-                                txMbps = nodeToUpdate.txMbps,
-                                latencyMs = nodeToUpdate.latencyMs,
-                                packetLossPct = 0.0,
-                                signalDbm = nodeToUpdate.signalDbm,
-                                temperatureC = nodeToUpdate.temperatureC,
-                                quality = TelemetryQuality.VALID,
-                                source = TelemetrySource.ROUTEROS_API_RO,
-                                freshness = DataFreshness.MEASURED
-                            )
-                        ) else emptyList(),
-                        measuredSessions = mappedSessions,
-                        companySubscribers = _uiState.value.subscribers,
-                        replaceNasSessionsForNodeId = targetNode?.id
-                    )
+        routerSampling = true
+        try {
+            val count = if (profileId == null) 1 else 3
+            repeat(count) { index ->
+                if (index > 0) kotlinx.coroutines.delay(3000)
+                if (_uiState.value.activeCompany?.id != cid || !_uiState.value.rolePermissions.canRunNetworkProbes ||
+                    (profileId != null && _nocWorkspaceMode.value != NocWorkspaceMode.LIVE_PERSISTENT)) return@launch
+                _liveProbeLog.value = "MikroTik · ${index + 1}/$count …"
+                val matchedCred = _uiState.value.noc.credentialProfiles.singleOrNull {
+                    (profileId == null || it.id == profileId) && ProductionReadOnlyGuard.matchesProfile(it, cid, host, protocol, port) &&
+                        it.username == username.trim()
                 }
-                notifySuccess("تم جمع قياسات RouterOS بنجاح (${b.activeSessions.size} جلسة PPPoE)")
+                if (profileId != null && matchedCred == null) {
+                    _liveProbeLog.value = "ملف القراءة غير متاح"
+                    return@launch
+                }
+                val effectiveSecret = secret.ifBlank {
+                    if (matchedCred != null && persistentNocRepo != null) {
+                        persistentNocRepo.resolveDecryptedSecret(matchedCred)
+                    } else ""
+                }
+                val handle = com.example.noc.contracts.RouterOsCredentialHandle(
+                    host = host.trim(),
+                    port = port,
+                    protocolKind = when (protocol) {
+                        ManagementProtocol.ROUTEROS_API_PLAIN -> MikroTikProtocolKind.BINARY_API_8728
+                        ManagementProtocol.ROUTEROS_API_TLS -> MikroTikProtocolKind.BINARY_API_TLS_8729
+                        else -> MikroTikProtocolKind.REST_V7_HTTPS
+                    },
+                    username = username.trim(),
+                    useReadOnlyEnforced = true
+                )
+                val outcome = when (handle.protocolKind) {
+                    MikroTikProtocolKind.REST_V7_HTTPS -> MikroTikRestTransportChannel().collectFullTelemetry(handle, effectiveSecret)
+                    MikroTikProtocolKind.BINARY_API_8728 -> MikroTikBinaryApiChannel(MikroTikProtocolKind.BINARY_API_8728).collectFullTelemetry(handle, effectiveSecret)
+                    MikroTikProtocolKind.BINARY_API_TLS_8729 -> MikroTikBinaryApiChannel(MikroTikProtocolKind.BINARY_API_TLS_8729).collectFullTelemetry(handle, effectiveSecret)
+                    MikroTikProtocolKind.SNMP -> CompanyApiOutcome.Unconfigured("استخدم جامع SNMP لأهداف SNMP")
+                }
+                when (outcome) {
+                    is CompanyApiOutcome.Success -> {
+                        if (_uiState.value.activeCompany?.id != cid) return@launch
+                        val b = outcome.data
+                        val summary = buildString {
+                            appendLine("MikroTik · ${index + 1}/$count")
+                            b.interfaces.filter { it.type != "pppoe-in" }.take(8).forEach { iface ->
+                                appendLine("${iface.name} · ${if (iface.running) "UP" else "DOWN"} · RX ${iface.rxBytes.takeIf { it >= 0 } ?: "—"} B · TX ${iface.txBytes.takeIf { it >= 0 } ?: "—"} B")
+                            }
+                            appendLine("✓ ${b.identity.identityName} (${b.identity.boardName}) | RouterOS ${b.identity.routerOsVersion}")
+                            appendLine("CPU: ${b.identity.cpuLoadPct}% · Uptime: ${b.identity.uptimeText} · Latency: ${b.latencyMs}ms")
+                            appendLine("Interfaces: ${b.interfaces.size} (UP: ${b.interfaces.count { it.running }}) · Active PPPoE: ${if ("active sessions unavailable" in b.unsupportedFeatures) "—" else b.activeSessions.size} · Wireless: ${b.wirelessStations.size}")
+                            if (b.unsupportedFeatures.isNotEmpty()) {
+                                appendLine("UNSUPPORTED: ${b.unsupportedFeatures.joinToString(", ")}")
+                            }
+                        }.trim()
+                        _liveProbeLog.value = summary
+                        val repo = persistentNocRepo
+                        if (repo != null && _nocWorkspaceMode.value == NocWorkspaceMode.LIVE_PERSISTENT) {
+                            val targetNode = _uiState.value.noc.nodes.singleOrNull {
+                                it.companyId == cid && it.ipAddress.equals(host.trim(), true) && (bindNodeId == null || it.id == bindNodeId)
+                            }
+                            val now = System.currentTimeMillis()
+                            val nodeToUpdate = targetNode?.copy(
+                                firmwareVersion = b.identity.routerOsVersion,
+                                rawReachable = true,
+                                state = NocNodeState.ONLINE,
+                                cpuPct = b.identity.cpuLoadPct,
+                                latencyMs = b.latencyMs.coerceAtLeast(1L),
+                                telemetrySource = TelemetrySource.ROUTEROS_API_RO,
+                                freshness = DataFreshness.MEASURED,
+                                lastPollMillis = now
+                            )
+                            val mappedSessions = b.activeSessions.map { s ->
+                                s.copy(
+                                    companyId = cid,
+                                    nasNodeId = targetNode?.id ?: host.trim(),
+                                    siteId = targetNode?.siteId.orEmpty(),
+                                    sectorId = targetNode?.sectorId
+                                )
+                            }
+                            val rates = repo.recordRouterSnapshot(cid, targetNode?.id ?: host.trim(),
+                                mappedSessions, b, _uiState.value.subscribers, now)
+                            _liveProbeLog.value = "$summary\nPPP rates · $rates"
+                            repo.recordMeasuredTelemetry(
+                                companyId = cid,
+                                updatedNodes = listOfNotNull(nodeToUpdate),
+                                points = if (nodeToUpdate != null) listOf(
+                                    TelemetryPoint(
+                                        timestampMillis = now,
+                                        nodeId = nodeToUpdate.id,
+                                        rxMbps = nodeToUpdate.rxMbps,
+                                        txMbps = nodeToUpdate.txMbps,
+                                        latencyMs = nodeToUpdate.latencyMs,
+                                        packetLossPct = 0.0,
+                                        signalDbm = nodeToUpdate.signalDbm,
+                                        temperatureC = nodeToUpdate.temperatureC,
+                                        quality = TelemetryQuality.VALID,
+                                        source = TelemetrySource.ROUTEROS_API_RO,
+                                        freshness = DataFreshness.MEASURED
+                                    )
+                                ) else emptyList(),
+                                companySubscribers = _uiState.value.subscribers
+                            )
+                        }
+                        if (index == count - 1 && "active sessions unavailable" !in b.unsupportedFeatures) notifySuccess("تم جمع قياسات RouterOS بنجاح (${b.activeSessions.size} جلسة PPPoE)")
+                    }
+                    is CompanyApiOutcome.Unauthorized -> {
+                        _liveProbeLog.value = "✕ مرفوض (${outcome.code}): ${outcome.message}"
+                        notifySuccess(outcome.message)
+                    }
+                    is CompanyApiOutcome.Unconfigured -> {
+                        _liveProbeLog.value = "! غير مهيأ: ${outcome.reason}"
+                        notifySuccess(outcome.reason)
+                    }
+                    is CompanyApiOutcome.TransportFailure -> {
+                        _liveProbeLog.value = "✕ تعذر النقل: ${outcome.cause}"
+                        notifySuccess(outcome.cause)
+                    }
+                }
+                if (outcome !is CompanyApiOutcome.Success || "active sessions unavailable" in outcome.data.unsupportedFeatures) return@launch
             }
-            is CompanyApiOutcome.Unauthorized -> {
-                _liveProbeLog.value = "✕ مرفوض (${outcome.code}): ${outcome.message}"
-                notifySuccess(outcome.message)
-            }
-            is CompanyApiOutcome.Unconfigured -> {
-                _liveProbeLog.value = "! غير مهيأ: ${outcome.reason}"
-                notifySuccess(outcome.reason)
-            }
-            is CompanyApiOutcome.TransportFailure -> {
-                _liveProbeLog.value = "✕ تعذر النقل: ${outcome.cause}"
-                notifySuccess(outcome.cause)
-            }
+        } finally {
+            routerSampling = false
         }
     }
 
@@ -2322,8 +2357,9 @@ class MainErpViewModel(
                 val cid = activeCompanyIdForNoc()
                 val repo = persistentNocRepo
                 if (repo != null && _nocWorkspaceMode.value == NocWorkspaceMode.LIVE_PERSISTENT) {
-                    val targetNode = bindNodeId?.let { id -> _uiState.value.noc.nodes.firstOrNull { it.id == id } }
-                        ?: _uiState.value.noc.nodes.firstOrNull { it.ipAddress.equals(host.trim(), ignoreCase = true) }
+                    val targetNode = _uiState.value.noc.nodes.singleOrNull {
+                        it.companyId == cid && it.ipAddress.equals(host.trim(), true) && (bindNodeId == null || it.id == bindNodeId)
+                    }
                     if (targetNode != null) {
                         val now = System.currentTimeMillis()
                         val updated = targetNode.copy(

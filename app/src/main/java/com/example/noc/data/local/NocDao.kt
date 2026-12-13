@@ -90,6 +90,12 @@ interface NocDao {
     @Query("SELECT * FROM noc_pppoe_sessions ORDER BY lastInterimMillis DESC")
     fun observeAllSessions(): Flow<List<PppoeSessionEntity>>
 
+    @Query("SELECT * FROM noc_pppoe_sessions WHERE companyId = :company AND nasNodeId = :nas AND telemetrySource = 'ROUTEROS_API_RO'")
+    suspend fun routerSessions(company: String, nas: String): List<PppoeSessionEntity>
+
+    @Query("DELETE FROM noc_pppoe_sessions WHERE companyId = :company AND nasNodeId = :nas AND telemetrySource = 'ROUTEROS_API_RO'")
+    suspend fun clearRouterSnapshot(company: String, nas: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSessions(entities: List<PppoeSessionEntity>)
 
@@ -97,7 +103,7 @@ interface NocDao {
     suspend fun deleteSessionsForNas(companyId: String, nasNodeId: String)
 
     // --- Historical Telemetry ---
-    @Query("SELECT * FROM noc_telemetry_history ORDER BY timestampMillis DESC LIMIT 600")
+    @Query("SELECT * FROM (SELECT * FROM noc_telemetry_history WHERE nodeId NOT LIKE 'ppp:%' ORDER BY timestampMillis DESC LIMIT 600) UNION ALL SELECT * FROM (SELECT * FROM noc_telemetry_history WHERE nodeId LIKE 'ppp:%' ORDER BY timestampMillis DESC LIMIT 12000)")
     fun observeRecentTelemetry(): Flow<List<TelemetryPointEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

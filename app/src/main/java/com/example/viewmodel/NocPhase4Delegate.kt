@@ -54,6 +54,8 @@ object NocPhase4Delegate {
         val scopedSites = raw.sites.filter { matchCompany(it.companyId) }
         val scopedSectors = raw.sectors.filter { matchCompany(it.companyId) }
         val scopedSessions = raw.sessions.filter { matchCompany(it.companyId) }
+        val sessionKeys = scopedSessions.filter { it.sessionId.startsWith("ros:") && it.subscriberId.isNotBlank() }
+            .mapTo(hashSetOf()) { com.example.noc.engine.RouterSubscriberTraffic.historyKey(it) }
         val scopedBindings = raw.subscriberBindings.filter { matchCompany(it.companyId) }
         val scopedOlts = raw.olts.filter { matchCompany(it.companyId) }
         val oltIds = scopedOlts.map { it.id }.toSet()
@@ -95,7 +97,7 @@ object NocPhase4Delegate {
             nodes = scopedNodes,
             subscriberBindings = scopedBindings,
             sessions = scopedSessions,
-            telemetryHistory = raw.telemetryHistory.filter { it.nodeId in nodeIds },
+            telemetryHistory = raw.telemetryHistory.filter { it.nodeId in nodeIds || it.nodeId in sessionKeys },
             outages = raw.outages.filter { matchCompany(it.companyId) },
             tunnels = raw.tunnels.filter { matchCompany(it.companyId) },
             credentialProfiles = raw.credentialProfiles.filter { matchCompany(it.companyId) },

@@ -14,7 +14,7 @@ import com.example.noc.transport.ReadOnlyCommandPolicy
  *
  *  - Typed relay operations: only the closed read-only operation set may be
  *    dispatched (`routeros_read`, `routeros_rest_read`, `snmp_get`,
- *    `snmp_walk`, `cpe_telemetry_read`, `ont_optical_read`). Unknown,
+ *    `snmp_walk`, `ssh_read`, `cpe_telemetry_read`, `ont_optical_read`). Unknown,
  *    blank, or mutating-sounding operations are denied client-side before
  *    any frame is sent (the broker re-checks independently).
  *  - HTTP probes: GET/HEAD only. CPE authentication uses separate, fixed login forms.
@@ -36,6 +36,7 @@ object ProductionReadOnlyGuard {
         "routeros_rest_read",
         "snmp_get",
         "snmp_walk",
+        "ssh_read",
         "cpe_telemetry_read",
         "ont_optical_read"
     )

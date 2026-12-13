@@ -211,7 +211,7 @@ class NocPhase3IntegrationTest {
         assertTrue(encryptedProfile.hasStoredSecret)
         val storedEntity = db.nocDao().getCredentialById(encryptedProfile.id)!!
         assertNotEquals("S3cretPass!", storedEntity.encryptedSecret)
-        assertEquals("S3cretPass!", repo.resolveDecryptedSecret(encryptedProfile.id))
+        assertEquals("S3cretPass!", repo.resolveDecryptedSecret(encryptedProfile))
         }
     }
 

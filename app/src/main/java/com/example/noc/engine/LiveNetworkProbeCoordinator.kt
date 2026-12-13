@@ -76,7 +76,8 @@ data class NodeProbeOutcome(
     val summary: String,
     /** Phase 7B: transport-layer verdict. DEGRADED+suspected != confirmed outage. */
     val assessment: OutageAssessment? = null,
-    val transportKind: TransportKind? = null
+    val transportKind: TransportKind? = null,
+    val routerBundle: MikroTikTelemetryBundle? = null
 )
 
 /**
@@ -288,11 +289,17 @@ class LiveNetworkProbeCoordinator(
             }
 
             if (nodeOutcomes.isNotEmpty()) {
+                nodeOutcomes.forEach { result ->
+                    result.routerBundle?.let { bundle ->
+                        persistentRepo.recordRouterSnapshot(companyId, result.node.id, result.collectedSessions,
+                            bundle, subscribers, result.node.lastPollMillis)
+                    }
+                }
                 persistentRepo.recordMeasuredTelemetry(
                     companyId = companyId,
                     updatedNodes = nodeOutcomes.map { it.node },
                     points = nodeOutcomes.map { it.point },
-                    measuredSessions = nodeOutcomes.flatMap { it.collectedSessions },
+                    measuredSessions = nodeOutcomes.filter { it.routerBundle == null }.flatMap { it.collectedSessions },
                     companySubscribers = subscribers
                 )
             }
@@ -452,13 +459,17 @@ class LiveNetworkProbeCoordinator(
         if (!node.readOnlyEnforced) return deniedProfile(node)
         val resolvedSecret = secretOverride ?: credential?.let { persistentRepo.resolveDecryptedSecret(it) }.orEmpty()
         val outcome = probeSingleNodeWithRetry(node, credential, resolvedSecret, retryPolicy)
+        outcome.routerBundle?.let {
+            persistentRepo.recordRouterSnapshot(node.companyId, node.id, outcome.collectedSessions,
+                it, subscribers, outcome.node.lastPollMillis)
+        }
         persistentRepo.recordMeasuredTelemetry(
             companyId = node.companyId,
             updatedNodes = listOf(outcome.node),
             points = listOf(outcome.point),
-            measuredSessions = outcome.collectedSessions,
+            measuredSessions = if (outcome.routerBundle == null) outcome.collectedSessions else emptyList(),
             companySubscribers = subscribers,
-            replaceNasSessionsForNodeId = if (outcome.collectedSessions.isNotEmpty()) node.id else null
+            replaceNasSessionsForNodeId = if (outcome.routerBundle == null && outcome.collectedSessions.isNotEmpty()) node.id else null
         )
         persistentRepo.syncCompanyAlerts(node.companyId, subscribers)
         return outcome
@@ -655,6 +666,7 @@ class LiveNetworkProbeCoordinator(
                         return NodeProbeOutcome(
                             node = updatedNode,
                             point = pt,
+                            routerBundle = b,
                             collectedSessions = mappedSessions,
                             summary = "RouterOS ${b.identity.identityName}: CPU ${b.identity.cpuLoadPct}%, ${b.interfaces.size} interfaces, ${mappedSessions.size} PPPoE"
                         )

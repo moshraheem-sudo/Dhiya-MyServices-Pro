@@ -21,7 +21,7 @@ class ProductionReadOnlyGuardTest {
         assertEquals(
             setOf(
                 "routeros_read", "routeros_rest_read", "snmp_get",
-                "snmp_walk", "cpe_telemetry_read", "ont_optical_read"
+                "snmp_walk", "ssh_read", "cpe_telemetry_read", "ont_optical_read"
             ),
             ProductionReadOnlyGuard.READ_ONLY_RELAY_OPERATIONS
         )
@@ -84,6 +84,7 @@ class ProductionReadOnlyGuardTest {
             RemoteOperationParams.RouterOsRestRead("/rest/interface").wire,
             RemoteOperationParams.SnmpGet("1.3.6.1.2.1.1.5.0").wire,
             RemoteOperationParams.SnmpWalk("1.3.6.1.2.1").wire,
+            RemoteOperationParams.SshRead("interfaces").wire,
             RemoteOperationParams.CpeTelemetry().wire,
             RemoteOperationParams.OntOptical.wire
         )
