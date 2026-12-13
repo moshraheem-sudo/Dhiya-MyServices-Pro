@@ -525,8 +525,8 @@ interface ReadOnlySshExecutor {
 /** No SSH library bundled: honest UNSUPPORTED, sends nothing. Inject operator SSH provider over transport. */
 class UnavailableSshExecutor : ReadOnlySshExecutor {
     override suspend fun executeReadOnly(host: String, port: Int, username: String, command: String): ProbeOutcome {
-        if (!ReadOnlyCommandPolicy.isAllowed(command)) {
-            return ProbeOutcome.Failed(ConnectivityState.UNSUPPORTED, ReadOnlyCommandPolicy.denialReason(command), 0)
+        com.example.core.security.ProductionReadOnlyGuard.requireReadOnlySshCommand(command).exceptionOrNull()?.let { guardError ->
+            return ProbeOutcome.Failed(ConnectivityState.UNSUPPORTED, guardError.message ?: ReadOnlyCommandPolicy.denialReason(command), 0)
         }
         return ProbeOutcome.Failed(
             ConnectivityState.UNSUPPORTED,

@@ -1,5 +1,7 @@
 package com.example.noc.transport
 
+import com.example.core.security.ProductionReadOnlyGuard
+
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
@@ -54,8 +56,8 @@ class JSchReadOnlySshExecutor(
         executeWithSecret(host, port, username, secret = "", command)
 
     suspend fun executeWithSecret(host: String, port: Int, username: String, secret: String, command: String): ProbeOutcome {
-        if (!ReadOnlyCommandPolicy.isAllowed(command)) {
-            return ProbeOutcome.Failed(ConnectivityState.UNSUPPORTED, ReadOnlyCommandPolicy.denialReason(command), 0)
+        ProductionReadOnlyGuard.requireReadOnlySshCommand(command).exceptionOrNull()?.let { guardError ->
+            return ProbeOutcome.Failed(ConnectivityState.UNSUPPORTED, guardError.message ?: ReadOnlyCommandPolicy.denialReason(command), 0)
         }
         if (username.isBlank() || secret.isBlank()) {
             return ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "SSH username/secret missing (supply from credential vault)", 0)

@@ -1,5 +1,7 @@
 package com.example.noc.transport
 
+import com.example.core.security.ProductionReadOnlyGuard
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -176,6 +178,11 @@ class RemoteOperationClient(
 
     suspend fun execute(request: RemoteOperationRequest): RemoteOperationOutcome {
         request.params.validate()?.let { return RemoteOperationOutcome.InvalidRequest(it) }
+        // Centralized Production Read-Only Guard: closed typed-op allowlist,
+        // fail-closed before any frame approaches the broker/gateway.
+        ProductionReadOnlyGuard.requireReadOnlyRelayOperation(request.params.wire).exceptionOrNull()?.let {
+            return RemoteOperationOutcome.InvalidRequest(it.message ?: "production-readonly-guard denied operation")
+        }
         if (!REQUEST_ID.matches(request.requestId)) return RemoteOperationOutcome.InvalidRequest("bad requestId")
         if (request.deviceId.isBlank() || request.deviceId.length > 128) return RemoteOperationOutcome.InvalidRequest("deviceId")
         if (request.timeoutMs !in 100L..60_000L) return RemoteOperationOutcome.InvalidRequest("bad timeoutMs")
