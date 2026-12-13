@@ -361,17 +361,18 @@ class MikroTikRestTransportChannel(
  */
 /** Default direct socket connector (legacy behaviour when no transport is configured). */
 val MikroTikChannelsDefaultSocket: (String, Int, Boolean) -> Socket = { host, port, useTls ->
-    if (useTls) {
-        val sock = SSLSocketFactory.getDefault().createSocket()
-        sock.connect(InetSocketAddress(host, port), 3500); sock
-    } else {
-        Socket().apply { connect(InetSocketAddress(host, port), 3500) }
+    require(port in 1..65535 && ProductionReadOnlyGuard.validateProductionDeviceTarget(host, useTls).isSuccess)
+    val sock = if (useTls) SSLSocketFactory.getDefault().createSocket() else Socket()
+    if (sock is javax.net.ssl.SSLSocket) {
+        sock.sslParameters = sock.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
     }
+    sock.connect(InetSocketAddress(host.trim(), port), 3500)
+    sock
 }
 
 class MikroTikBinaryApiChannel(
     override val protocolKind: MikroTikProtocolKind = MikroTikProtocolKind.BINARY_API_TLS_8729,
-    private val socketConnector: (String, Int, Boolean) -> Socket = ::defaultSocketConnector
+    private val socketConnector: (String, Int, Boolean) -> Socket = MikroTikChannelsDefaultSocket
 ) : MikroTikTransportChannel {
 
     override val provenance: SpecProvenance = SpecProvenance.CONFIRMED_LOCAL_RUNTIME
@@ -414,6 +415,9 @@ class MikroTikBinaryApiChannel(
     ): CompanyApiOutcome<MikroTikTelemetryBundle> = withContext(Dispatchers.IO) {
         val useTls = handle.protocolKind == MikroTikProtocolKind.BINARY_API_TLS_8729 ||
             protocolKind == MikroTikProtocolKind.BINARY_API_TLS_8729
+        if (!handle.useReadOnlyEnforced || handle.port !in 1..65535) {
+            return@withContext CompanyApiOutcome.Unauthorized(403, "Read-only profile required")
+        }
         val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(handle.host, useTls)
         if (guard.isFailure) {
             return@withContext CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked host")
@@ -581,16 +585,6 @@ class MikroTikBinaryApiChannel(
     data class BinarySentence(val type: String, val attrs: Map<String, String>)
 
     companion object {
-        private fun defaultSocketConnector(host: String, port: Int, useTls: Boolean): Socket {
-            return if (useTls) {
-                val sock = SSLSocketFactory.getDefault().createSocket()
-                sock.connect(InetSocketAddress(host, port), 3500)
-                sock
-            } else {
-                Socket().apply { connect(InetSocketAddress(host, port), 3500) }
-            }
-        }
-
         internal fun encodeSentence(words: List<String>): ByteArray {
             val bos = ByteArrayOutputStream()
             words.forEach { w ->
@@ -607,6 +601,11 @@ class MikroTikBinaryApiChannel(
             out: OutputStream,
             words: List<String>
         ): List<BinarySentence> {
+            val login = words.size == 3 && words[0] == "/login" && words[1].startsWith("=name=") &&
+                (words[2].startsWith("=password=") || words[2].startsWith("=response="))
+            require(login || (words.size == 1 && ProductionReadOnlyGuard.allowsBinaryRead(words.single()))) {
+                "RouterOS command denied"
+            }
             out.write(encodeSentence(words))
             out.flush()
             val result = mutableListOf<BinarySentence>()

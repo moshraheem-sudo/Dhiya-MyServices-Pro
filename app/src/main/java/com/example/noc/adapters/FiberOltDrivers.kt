@@ -1,5 +1,6 @@
 package com.example.noc.adapters
 
+import com.example.core.security.ProductionReadOnlyGuard
 import com.example.data.model.DeviceVendor
 import com.example.noc.contracts.CompanyApiOutcome
 import com.example.noc.contracts.FiberOltServiceContract
@@ -77,7 +78,7 @@ sealed class BaseSnmpOltDriver(
             host = host,
             port = 161,
             version = if (profile.defaultCapabilities.supportsSnmpV3) SnmpVersion.V3_AUTH_PRIV else SnmpVersion.V2C,
-            securityProfileRef = if (profile.defaultCapabilities.supportsSnmpV3) "ro_snmpv3" else "public"
+            securityProfileRef = ""
         )
     }
 ) : FiberOltServiceContract {
@@ -94,7 +95,7 @@ sealed class BaseSnmpOltDriver(
         oltHost: String,
         target: SnmpTargetSpec
     ): CompanyApiOutcome<List<PonPortSnapshot>> {
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(oltHost, useHttpsOrTunnel = false)
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(oltHost, useHttpsOrTunnel = false)
         if (guard.isFailure) {
             return CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked public host")
         }
@@ -132,7 +133,7 @@ sealed class BaseSnmpOltDriver(
     }
 
     override suspend fun listOnusForPort(oltHost: String, ponPortLabel: String): CompanyApiOutcome<List<OntDiagnosticSnapshot>> {
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(oltHost, useHttpsOrTunnel = false)
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(oltHost, useHttpsOrTunnel = false)
         if (guard.isFailure) {
             return CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked public host")
         }
@@ -150,7 +151,7 @@ sealed class BaseSnmpOltDriver(
         oltHost: String,
         target: SnmpTargetSpec
     ): CompanyApiOutcome<List<OntDiagnosticSnapshot>> {
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(oltHost, useHttpsOrTunnel = false)
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(oltHost, useHttpsOrTunnel = false)
         if (guard.isFailure) {
             return CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked public host")
         }
@@ -187,7 +188,7 @@ sealed class BaseSnmpOltDriver(
 
     suspend fun probeFullSnapshot(olt: OltDevice, targetOverride: SnmpTargetSpec? = null): OltProbeReport {
         val host = olt.host.trim()
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(host, useHttpsOrTunnel = false)
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(host, useHttpsOrTunnel = false)
         if (guard.isFailure) {
             return OltProbeReport(
                 vendor = profile.vendor,

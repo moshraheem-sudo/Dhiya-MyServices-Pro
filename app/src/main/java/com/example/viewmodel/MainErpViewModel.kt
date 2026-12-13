@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import com.example.core.security.ProductionReadOnlyGuard
 import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -1833,19 +1834,24 @@ class MainErpViewModel(
     ) = viewModelScope.launch {
         val repo = persistentNocRepo ?: return@launch
         val cid = activeCompanyIdForNoc()
-        repo.saveCredentialProfile(
-            id = id,
-            companyId = cid,
-            label = label,
-            host = host,
-            port = port,
-            protocol = protocol,
-            username = username,
-            plaintextSecret = secret,
-            snmpPrivProtocol = snmpPrivProtocol,
-            readOnlyEnforced = true,
-            sshHostKeyPin = sshHostKeyPin
-        )
+        try {
+            repo.saveCredentialProfile(
+                id = id,
+                companyId = cid,
+                label = label,
+                host = host,
+                port = port,
+                protocol = protocol,
+                username = username,
+                plaintextSecret = secret,
+                snmpPrivProtocol = snmpPrivProtocol,
+                readOnlyEnforced = true,
+                sshHostKeyPin = sshHostKeyPin
+            )
+        } catch (_: IllegalArgumentException) {
+            _uiState.update { it.copy(snackbarMessage = "تعذّر الحفظ. تحقق من نطاق الحساب وأعد إدخال بيانات القراءة فقط") }
+            return@launch
+        }
         notifySuccess("تم تشفير وحفظ بيانات الوصول عبر AndroidKeyStore")
     }
 
@@ -2171,12 +2177,13 @@ class MainErpViewModel(
         bindNodeId: String? = null
     ) = viewModelScope.launch {
         val cid = activeCompanyIdForNoc()
-        val matchedCred = _uiState.value.noc.credentialProfiles.firstOrNull {
-            it.host.equals(host.trim(), ignoreCase = true) && it.protocol == protocol
+        val matchedCred = _uiState.value.noc.credentialProfiles.singleOrNull {
+            ProductionReadOnlyGuard.matchesProfile(it, cid, host, protocol, port) &&
+                it.username == username.trim()
         }
         val effectiveSecret = secret.ifBlank {
             if (matchedCred != null && persistentNocRepo != null) {
-                persistentNocRepo.resolveDecryptedSecret(matchedCred.id)
+                persistentNocRepo.resolveDecryptedSecret(matchedCred)
             } else ""
         }
         val handle = com.example.noc.contracts.RouterOsCredentialHandle(

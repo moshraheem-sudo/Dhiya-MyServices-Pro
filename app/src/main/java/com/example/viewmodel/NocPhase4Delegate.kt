@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import com.example.core.security.ProductionReadOnlyGuard
 import com.example.core.preferences.UserUiPreferences
 import com.example.data.model.Company
 import com.example.data.model.NetworkDevice
@@ -134,9 +135,16 @@ object NocPhase4Delegate {
         transport: DeviceTransport? = null
     ): OltProbeExecutionResult {
         val snmpClient = transport?.let { RealSnmpClient(udpExchange = TransportSockets.udpExchange(it)) } ?: RealSnmpClient()
+        val scoped = credProfile?.takeIf {
+            ProductionReadOnlyGuard.matchesProfile(it, olt.companyId, olt.host, olt.protocol, olt.port) &&
+                (olt.credentialProfileId.isNullOrBlank() || olt.credentialProfileId == it.id) &&
+                (overrideCommunityOrUser.isNullOrBlank() || overrideCommunityOrUser == it.username) &&
+                (snmpVersionOverride == null || snmpVersionOverride ==
+                    (if (it.protocol == ManagementProtocol.SNMPV3) SnmpVersion.V3_AUTH_PRIV else SnmpVersion.V2C))
+        }
         val effectiveSecret = overrideSecret?.takeIf { it.isNotBlank() }
-            ?: if (credProfile != null && persistentRepo != null) {
-                persistentRepo.resolveDecryptedSecret(credProfile.id)
+            ?: if (scoped != null && persistentRepo != null) {
+                persistentRepo.resolveDecryptedSecret(scoped)
             } else {
                 ""
             }
@@ -145,11 +153,11 @@ object NocPhase4Delegate {
             else -> SnmpVersion.V2C
         }
         val secRef = overrideCommunityOrUser?.takeIf { it.isNotBlank() }
-            ?: credProfile?.username?.takeIf { it.isNotBlank() }
-            ?: if (effectiveVersion == SnmpVersion.V3_AUTH_PRIV) "noc_readonly" else "public"
+            ?: effectiveSecret.takeIf { effectiveVersion == SnmpVersion.V2C && it.isNotBlank() }
+            ?: scoped?.username?.takeUnless { it == "SNMPv2c" }.orEmpty()
 
-        if (effectiveVersion == SnmpVersion.V3_AUTH_PRIV) {
-            val useAes = credProfile?.snmpPrivProtocol == "AES" || effectiveSecret.isNotBlank()
+        if (effectiveVersion == SnmpVersion.V3_AUTH_PRIV && effectiveSecret.isNotBlank()) {
+            val useAes = scoped?.snmpPrivProtocol == "AES" || effectiveSecret.isNotBlank()
             snmpClient.registerV3Config(
                 secRef,
                 SnmpV3AuthConfig(

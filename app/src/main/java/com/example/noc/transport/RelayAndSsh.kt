@@ -1,5 +1,6 @@
 package com.example.noc.transport
 
+import com.example.core.security.ProductionReadOnlyGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -37,8 +38,19 @@ class HttpRelayDeviceTransport(
     private suspend fun post(path: String, body: JSONObject): ProbeOutcome = postJson(path, body).first
 
     /** Returns outcome + raw JSON body (for channel lifecycle). Cancellation cancels the OkHttp call. */
-    suspend fun postJson(path: String, body: JSONObject): Pair<ProbeOutcome, JSONObject?> {
+    internal suspend fun postJson(path: String, body: JSONObject): Pair<ProbeOutcome, JSONObject?> {
         val b = base() ?: return blocked(path) to null
+        val raw = when (path) {
+            "/pipe/operation" -> {
+                if (!ProductionReadOnlyGuard.isReadOnlyRelayOperation(body.optString("operation")))
+                    return blocked("operation") to null
+                false
+            }
+            "/pipe/heartbeat", "/pipe/operation-cancel" -> false
+            "/pipe/open", "/pipe/close", "/pipe/ping", "/pipe/read", "/pipe/write", "/pipe/udp", "/pipe/http" -> true
+            else -> return blocked("unknown") to null
+        }
+        if (!ProductionReadOnlyGuard.allowsBroker(b, raw)) return blocked("policy") to null
         val token = tokenProvider()
             ?: return ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "Relay token missing", 0) to null
         // A hand-typed malformed broker URL must fail soft, never throw
@@ -50,7 +62,7 @@ class HttpRelayDeviceTransport(
             val req = Request.Builder().url(url)
                 .header("Authorization", "Bearer $token")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-            val c = client.newCall(req)
+            val c = client.newBuilder().followRedirects(false).followSslRedirects(false).build().newCall(req)
             cont.invokeOnCancellation { runCatching { c.cancel() } }
             c.enqueue(object : Callback {
                 override fun onResponse(call: Call, resp: okhttp3.Response) {
@@ -108,12 +120,15 @@ class HttpRelayDeviceTransport(
     }
     override suspend fun udpExchange(host: String, port: Int, payload: ByteArray, timeoutMs: Int): ProbeOutcome {
         if (base() == null) return blocked("udp")
+        if (!DeviceAddressPolicy.isLoopback(host) &&
+            com.example.noc.adapters.RealSnmpClient.authorizedPacket(host, port, payload) == null) return blocked("udp")
         return post("/pipe/udp", JSONObject().put("op", "udp").put("host", host).put("port", port).put("data", b64(payload)))
     }
     override suspend fun httpGet(
         host: String, port: Int, path: String, useHttps: Boolean,
         headers: Map<String, String>, timeoutMs: Int
     ): ProbeOutcome {
+        if (!ProductionReadOnlyGuard.allowsResource(path)) return blocked("http")
         if (base() == null) return blocked("http")
         return post("/pipe/http", JSONObject().put("op", "http").put("host", host).put("port", port).put("path", path).put("https", useHttps))
     }
@@ -125,7 +140,7 @@ class HttpRelayDeviceTransport(
         host: String, port: Int, path: String, useHttps: Boolean,
         headers: Map<String, String>, basicAuth: String?, timeoutMs: Int
     ): HttpExchangeOutcome? {
-        if (base() == null) return null
+        if (base() == null || !ProductionReadOnlyGuard.allowsResource(path)) return null
         val req = JSONObject().put("op", "http").put("host", host).put("port", port)
             .put("path", path).put("https", useHttps)
         if (headers.isNotEmpty()) req.put("headers", JSONObject(headers as Map<*, *>))
@@ -154,7 +169,7 @@ class WsRelayDeviceTransport(
 
     /** One request/response over a short-lived WebSocket: send JSON op, await first text reply. */
     private suspend fun wsRequest(json: String, timeoutMs: Int): String? {
-        if (wsUrl.isBlank()) return null
+        if (!ProductionReadOnlyGuard.allowsBroker(wsUrl, rawChannel = true)) return null
         val token = tokenProvider()
         if (token.isBlank()) return null
         val reply = kotlinx.coroutines.CompletableDeferred<String?>()
@@ -163,7 +178,7 @@ class WsRelayDeviceTransport(
         val request = runCatching {
             okhttp3.Request.Builder().url(wsUrl).header("Authorization", "Bearer $token").build()
         }.getOrNull() ?: return null
-        val ws = client.newWebSocket(request, object : okhttp3.WebSocketListener() {
+        val ws = client.newBuilder().followRedirects(false).followSslRedirects(false).build().newWebSocket(request, object : okhttp3.WebSocketListener() {
             override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
                 if (!reply.isCompleted) reply.complete(text)
             }
@@ -193,6 +208,9 @@ class WsRelayDeviceTransport(
     }
     override suspend fun udpExchange(host: String, port: Int, payload: ByteArray, timeoutMs: Int): ProbeOutcome {
         val start = System.currentTimeMillis()
+        if (!DeviceAddressPolicy.isLoopback(host) &&
+            com.example.noc.adapters.RealSnmpClient.authorizedPacket(host, port, payload) == null)
+            return ProbeOutcome.Failed(ConnectivityState.UNSUPPORTED, "Unverified UDP packet", 0)
         val b64 = java.util.Base64.getEncoder().encodeToString(payload)
         val reply = wsRequest("{\"op\":\"udp\",\"host\":\"$host\",\"port\":$port,\"data\":\"$b64\"}", timeoutMs)
         if (reply != null) {
@@ -221,14 +239,14 @@ class WsRelayDeviceTransport(
      *  client {op:write,channel,data:b64}; broker {op:data,channel,data:b64} / {op:closed,channel};
      *  client {op:close,channel}. Returns null when WS mux/token unconfigured (fail closed). */
     override fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int): java.net.Socket? {
-        if (wsUrl.isBlank()) return null
+        if (!ProductionReadOnlyGuard.allowsBroker(wsUrl, rawChannel = true)) return null
         val token = tokenProvider()
         if (token.isBlank()) return null
         val socket = WsRelaySocket(host, port)
         val request = runCatching {
             okhttp3.Request.Builder().url(wsUrl).header("Authorization", "Bearer $token").build()
         }.getOrNull() ?: return null
-        val ws = client.newWebSocket(request, socket.listener())
+        val ws = client.newBuilder().followRedirects(false).followSslRedirects(false).build().newWebSocket(request, socket.listener())
         socket.ws = ws
         val openReq = JSONObject().put("op", "open").put("host", host).put("port", port).put("tls", useTls)
         if (!ws.send(openReq.toString())) { runCatching { ws.close(1000, null) }; return null }
@@ -446,11 +464,11 @@ class ConfigurableRelayTransport(
     @Volatile private var cachedHttp: HttpRelayDeviceTransport? = null
     @Volatile private var cachedWs: WsRelayDeviceTransport? = null
 
-    private fun http(): HttpRelayDeviceTransport {
+    @Synchronized private fun http(): HttpRelayDeviceTransport {
         val c = config
         if (c != cachedFor || cachedHttp == null) {
-            cachedHttp = HttpRelayDeviceTransport(c.baseUrl, { config.token })
-            cachedWs = WsRelayDeviceTransport(cachedHttp!!, c.wsUrl, { config.token })
+            cachedHttp = HttpRelayDeviceTransport(c.baseUrl, { c.token })
+            cachedWs = WsRelayDeviceTransport(cachedHttp!!, c.wsUrl, { c.token })
             cachedFor = c
         }
         return cachedHttp!!
@@ -498,24 +516,14 @@ class ConfigurableRelayTransport(
 }
 
 object ReadOnlyCommandPolicy {
-    private val denied = listOf(
-        "reboot", "shutdown", "remove", "delete", "reset", "disable", "enable",
-        "disconnect", "kick", "upgrade", "import", "format", "password",
-        "user add", "system reboot", "set ", "add "
+    private val reads = setOf(
+        "/system resource print", "/system identity print", "/interface print",
+        "/interface wireless registration-table print", "/interface wifi registration-table print",
+        "/ppp active print", "mca-status"
     )
-    private val allowedHints = listOf(
-        "print", "monitor", "registration-table", "mca-status", "show ",
-        "/system resource", "/interface print"
-    )
-    fun isAllowed(command: String): Boolean {
-        val c = command.trim().lowercase()
-        if (c.isEmpty()) return false
-        if (denied.any { c.contains(it) }) return false
-        val hasGet = c.startsWith("get ") || c.contains(" get ")
-        return hasGet || allowedHints.any { c.contains(it) }
-    }
+    fun isAllowed(command: String): Boolean = command in reads
     fun denialReason(command: String): String =
-        "SSH command blocked by read-only policy: '" + command + "'. Only print/get/monitor/show reads are authorized."
+        "SSH command blocked by read-only policy."
 }
 
 interface ReadOnlySshExecutor {

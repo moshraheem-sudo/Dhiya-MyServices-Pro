@@ -641,11 +641,11 @@ fun AddCredentialProfileDialog(
     onSave: (id: String, label: String, host: String, port: Int, proto: ManagementProtocol, user: String, secret: String, snmpPriv: String, sshPin: String) -> Unit
 ) {
     var label by remember { mutableStateOf(initial?.label.orEmpty()) }
-    var host by remember { mutableStateOf(initial?.host ?: "10.250.0.1") }
+    var host by remember { mutableStateOf(initial?.host.orEmpty()) }
     var protocol by remember { mutableStateOf(initial?.protocol ?: ManagementProtocol.ROUTEROS_REST) }
     var port by remember(protocol) {
         mutableStateOf(
-            initial?.port?.toString() ?: when (protocol) {
+            initial?.takeIf { it.protocol == protocol }?.port?.toString() ?: when (protocol) {
                 ManagementProtocol.ROUTEROS_REST -> "443"
                 ManagementProtocol.ROUTEROS_API_PLAIN -> "8728"
                 ManagementProtocol.ROUTEROS_API_TLS -> "8729"
@@ -655,14 +655,19 @@ fun AddCredentialProfileDialog(
             }
         )
     }
-    var username by remember { mutableStateOf(initial?.username ?: "noc_readonly") }
-    var secret by remember { mutableStateOf("") }
+    val community = protocol == ManagementProtocol.SNMPV2C
+    var username by remember(protocol) { mutableStateOf(if (community) "SNMPv2c" else
+        initial?.takeIf { it.protocol == protocol }?.username.orEmpty()) }
+    var secret by remember(host, port, protocol, username) { mutableStateOf("") }
     var useAes by remember { mutableStateOf(initial?.snmpPrivProtocol == "AES") }
     var sshPin by remember { mutableStateOf(initial?.sshHostKeyPin.orEmpty()) }
+    val mayReuse = initial != null && initial.hasStoredSecret && initial.readOnlyEnforced &&
+        initial.host.equals(host.trim(), true) && initial.port == port.toIntOrNull() &&
+        initial.protocol == protocol && initial.username == username.trim() && initial.sshHostKeyPin == sshPin
     val validation = com.example.noc.config.DeviceConfigValidation.validateCredentialInput(
         host = host, port = port.toIntOrNull() ?: -1, protocol = protocol, username = username,
         secretPresent = secret.isNotBlank(), snmpPrivProtocol = if (useAes) "AES" else "NONE",
-        sshHostKeyPin = sshPin, existingSecretStored = initial?.hasStoredSecret == true
+        sshHostKeyPin = sshPin, existingSecretStored = mayReuse
     )
 
     AlertDialog(
@@ -692,7 +697,7 @@ fun AddCredentialProfileDialog(
                         FilterChip(selected = protocol == p, onClick = { protocol = p }, label = { Text(p.labelEn, maxLines = 1, softWrap = false) })
                     }
                 }
-                OutlinedTextField(
+                if (!community) OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
                     label = { Text(if (protocol == ManagementProtocol.SNMPV2C) tr("اسم المجتمع (RO)", "RO Community") else tr("اسم المستخدم (RO)", "RO Username")) },
@@ -701,7 +706,7 @@ fun AddCredentialProfileDialog(
                 OutlinedTextField(
                     value = secret,
                     onValueChange = { secret = it },
-                    label = { Text(if (initial?.hasStoredSecret == true) tr("كلمة سر جديدة (اتركه فارغاً للإبقاء)", "New Secret (optional)") else tr("كلمة المرور / Passphrase", "Secret / Passphrase")) },
+                    label = { Text(if (mayReuse) tr("كلمة سر جديدة (اتركه فارغاً للإبقاء)", "New Secret (optional)") else if (community) tr("مجتمع القراءة فقط", "Read-only community") else tr("كلمة المرور / Passphrase", "Secret / Passphrase")) },
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -729,7 +734,7 @@ fun AddCredentialProfileDialog(
             }
         },
         confirmButton = {
-            Button(enabled = validation.isValid, onClick = {
+            Button(enabled = validation.isValid && (!community || mayReuse || secret.isNotBlank()), onClick = {
                 onSave(
                     initial?.id.orEmpty(),
                     label.trim().ifBlank { "${protocol.labelEn} @ $host" },
@@ -773,9 +778,9 @@ fun SafeDiagnosticsDialog(
         )
     }
     var username by remember { mutableStateOf("") }
-    var secret by remember { mutableStateOf("") }
+    var secret by remember(host, port, protocol, username) { mutableStateOf("") }
     var allowlist by remember { mutableStateOf("") }
-    var approved by remember { mutableStateOf(false) }
+    var approved by remember(host, port, protocol, username, secret, allowlist) { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<com.example.noc.engine.SafeDiagnosticRunner.Report?>(null) }
     val scope = rememberCoroutineScope()
@@ -799,7 +804,8 @@ fun SafeDiagnosticsDialog(
                     }
                 }
                 OutlinedTextField(value = port, onValueChange = { port = it.filter { c -> c.isDigit() } }, label = { Text(tr("المنفذ", "Port")) }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(tr("المستخدم / SNMP Community", "Username / SNMP Community")) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = username, onValueChange = { username = it }, visualTransformation = if (protocol == ManagementProtocol.SNMPV2C) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                    label = { Text(tr("المستخدم / SNMP Community", "Username / SNMP Community")) }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text(tr("كلمة المرور (لا تُحفظ هنا)", "Password (not stored here)")) }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = allowlist, onValueChange = { allowlist = it }, label = { Text(tr("قائمة سماح إضافية (افصل بفاصلة)", "Extra allowlist (comma-separated)")) }, modifier = Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically) {

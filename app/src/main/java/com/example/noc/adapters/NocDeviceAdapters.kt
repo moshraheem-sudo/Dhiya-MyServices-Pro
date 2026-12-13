@@ -1,5 +1,6 @@
 package com.example.noc.adapters
 
+import com.example.core.security.ProductionReadOnlyGuard
 import com.example.data.model.DeviceVendor
 import com.example.noc.model.ManagementProtocol
 import kotlinx.coroutines.Dispatchers
@@ -176,7 +177,10 @@ object ManagementAccessGuard {
     fun isPrivateOrWireGuardIp(host: String): Boolean {
         val clean = host.trim().lowercase()
         if (clean.endsWith(".local") || clean.endsWith(".internal") || clean.endsWith(".wg")) return true
-        return privateOrTunnelPrefixes.any { clean.startsWith(it) }
+        val parts = clean.split('.')
+        if (parts.size != 4 || parts.any { it.toIntOrNull() !in 0..255 || it.toInt().toString() != it }) return false
+        return privateOrTunnelPrefixes.any { clean.startsWith(it) } ||
+            (parts.first() == "100" && parts[1].toInt() in 64..127)
     }
 
     fun validateReadOnlyTarget(host: String, useHttpsOrTunnel: Boolean): Result<String> {
@@ -217,7 +221,7 @@ object MikroTikRouterOsClient {
         username: String,
         password: String
     ): RouterOsReadOnlyProbeResult = withContext(Dispatchers.IO) {
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(host, useHttps)
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(host, useHttps)
         if (guard.isFailure) {
             return@withContext RouterOsReadOnlyProbeResult(
                 success = false,
@@ -243,7 +247,7 @@ object MikroTikRouterOsClient {
                 .header("Authorization", Credentials.basic(username.trim(), password))
                 .header("Accept", "application/json")
                 .build()
-            client.newCall(req).execute().use { resp ->
+            client.newBuilder().followRedirects(false).followSslRedirects(false).build().newCall(req).execute().use { resp ->
                 val elapsed = System.currentTimeMillis() - start
                 val body = resp.body?.string().orEmpty().take(300)
                 if (resp.isSuccessful) {

@@ -123,8 +123,7 @@ object DeviceAddressPolicy {
     }
     fun isLoopback(host: String): Boolean = host.trim() == "127.0.0.1" || host.trim().equals("localhost", true)
     fun guardDirect(host: String, useHttpsOrTunnel: Boolean): Result<String> =
-        if (isLoopback(host) || isPrivateV4(host)) Result.success(host.trim())
-        else ProductionReadOnlyGuard.validateProductionDeviceTarget(host, useHttpsOrTunnel)
+        ProductionReadOnlyGuard.validateProductionDeviceTarget(host, useHttpsOrTunnel)
 }
 
 class DirectDeviceTransport(
@@ -139,6 +138,7 @@ class DirectDeviceTransport(
     ): HttpExchangeOutcome? = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val scheme = if (useHttps) "https" else "http"
+        if (!ProductionReadOnlyGuard.allowsResource(path)) return@withContext null
         val reqBuilder = Request.Builder().url("$scheme://${host.trim()}:$port$path")
         headers.forEach { (k, v) -> reqBuilder.header(k, v) }
         if (!basicAuth.isNullOrBlank()) {
@@ -154,9 +154,13 @@ class DirectDeviceTransport(
     }
 
     override fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int): Socket? {
+        if (port !in 1..65535 || DeviceAddressPolicy.guardDirect(host, useTls).isFailure) return null
         val sock = if (useTls) javax.net.ssl.SSLSocketFactory.getDefault().createSocket()
             else Socket()
-        sock.connect(InetSocketAddress(InetAddress.getByName(host.trim()), port), timeoutMs)
+        if (sock is javax.net.ssl.SSLSocket) {
+            sock.sslParameters = sock.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+        }
+        sock.connect(InetSocketAddress(host.trim(), port), timeoutMs)
         return sock
     }
 
@@ -184,11 +188,15 @@ class DirectDeviceTransport(
     override suspend fun udpExchange(host: String, port: Int, payload: ByteArray, timeoutMs: Int): ProbeOutcome =
         withContext(Dispatchers.IO) {
             val start = System.currentTimeMillis()
+            if (DeviceAddressPolicy.guardDirect(host, false).isFailure || port !in 1..65535)
+                return@withContext ProbeOutcome.Failed(ConnectivityState.UNSUPPORTED, "UDP target denied", 0)
+            val read = com.example.noc.adapters.RealSnmpClient.authorizedPacket(host, port, payload)
+                ?: return@withContext ProbeOutcome.Failed(ConnectivityState.UNSUPPORTED, "Unverified UDP packet", 0)
             try {
                 DatagramSocket().use { s ->
                     s.soTimeout = timeoutMs
                     val addr = InetAddress.getByName(host.trim())
-                    s.send(DatagramPacket(payload, payload.size, addr, port))
+                    s.send(DatagramPacket(read, read.size, addr, port))
                     val buf = ByteArray(65535)
                     val resp = DatagramPacket(buf, buf.size)
                     s.receive(resp)
@@ -235,8 +243,9 @@ class LoopbackRelayTransport(
 ) : DeviceTransport {
     override val kind: TransportKind = TransportKind.LOOPBACK_FIXTURE
     override fun openSocket(host: String, port: Int, useTls: Boolean, timeoutMs: Int): Socket? {
+        if (!DeviceAddressPolicy.isLoopback(host)) return null
         val sock = Socket()
-        sock.connect(InetSocketAddress(InetAddress.getByName(host.trim()), port), timeoutMs)
+        sock.connect(InetSocketAddress(host.trim(), port), timeoutMs)
         return sock
     }
     override suspend fun tcpConnect(host: String, port: Int, timeoutMs: Int): ProbeOutcome {

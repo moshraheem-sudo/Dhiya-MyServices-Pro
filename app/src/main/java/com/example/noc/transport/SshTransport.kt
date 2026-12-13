@@ -62,6 +62,8 @@ class JSchReadOnlySshExecutor(
         if (username.isBlank() || secret.isBlank()) {
             return ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "SSH username/secret missing (supply from credential vault)", 0)
         }
+        if (port !in 1..65535 || ProductionReadOnlyGuard.validateProductionDeviceTarget(host, true).isFailure)
+            return ProbeOutcome.Failed(ConnectivityState.UNSUPPORTED, "SSH target denied", 0)
         val pinned = pinnedFingerprints[host.trim()]
             ?: return ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "SSH host key not pinned for $host - pin out-of-band first", 0)
         val start = System.currentTimeMillis()

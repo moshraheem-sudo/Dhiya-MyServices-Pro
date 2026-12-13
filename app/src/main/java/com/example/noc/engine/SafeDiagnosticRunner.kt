@@ -1,5 +1,6 @@
 package com.example.noc.engine
 
+import com.example.core.security.ProductionReadOnlyGuard
 import com.example.noc.adapters.MikroTikBinaryApiChannel
 import com.example.noc.adapters.RealSnmpClient
 import com.example.noc.contracts.SnmpTargetSpec
@@ -104,7 +105,8 @@ class SafeDiagnosticRunner(
             return finish(false, listOf(Step("approval", StepStatus.BLOCKED, 0, "Manual approval not granted; nothing was sent.")),
                 "Not approved — no traffic sent.", "غير معتمد — لم يُرسل أي اتصال.")
         }
-        if (!isAllowed(host)) {
+        if (target.port !in 1..65535 || ProductionReadOnlyGuard.validateProductionDeviceTarget(host, true).isFailure ||
+            !isAllowed(host)) {
             return finish(false, listOf(Step("allowlist", StepStatus.BLOCKED, 0,
                 "Host is not loopback/private and not in the explicit allowlist.")),
                 "Blocked by allowlist.", "محظور بقائمة السماح.")
@@ -166,7 +168,7 @@ class SafeDiagnosticRunner(
                 ManagementProtocol.SNMPV2C, ManagementProtocol.SNMPV3 -> {
                     val client = RealSnmpClient(udpExchange = TransportSockets.udpExchange(transport))
                     val version = if (target.protocol == ManagementProtocol.SNMPV3) SnmpVersion.V3_AUTH_PRIV else SnmpVersion.V2C
-                    val secRef = if (target.protocol == ManagementProtocol.SNMPV2C) target.username.ifBlank { "public" } else target.username
+                    val secRef = target.username
                     if (version == SnmpVersion.V3_AUTH_PRIV) {
                         client.registerV3Config(secRef, SnmpV3AuthConfig(
                             username = secRef, authPassword = target.secret,

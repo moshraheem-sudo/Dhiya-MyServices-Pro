@@ -177,6 +177,13 @@ class RemoteOperationClient(
     }
 
     suspend fun execute(request: RemoteOperationRequest): RemoteOperationOutcome {
+        val allowed = when (val params = request.params) {
+            is RemoteOperationParams.RouterOsRead ->
+                ProductionReadOnlyGuard.allowsBinaryRead(params.path.removeSuffix("/print") + "/print")
+            is RemoteOperationParams.RouterOsRestRead -> ProductionReadOnlyGuard.allowsResource(params.path)
+            else -> true // Other sealed reads have their own typed validators below.
+        }
+        if (!allowed) return RemoteOperationOutcome.InvalidRequest("RouterOS resource denied")
         request.params.validate()?.let { return RemoteOperationOutcome.InvalidRequest(it) }
         // Centralized Production Read-Only Guard: closed typed-op allowlist,
         // fail-closed before any frame approaches the broker/gateway.

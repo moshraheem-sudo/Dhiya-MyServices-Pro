@@ -1,5 +1,6 @@
 package com.example.noc.repository
 
+import com.example.core.security.ProductionReadOnlyGuard
 import androidx.room.RoomDatabase
 import androidx.room.withTransaction
 import com.example.data.model.NetworkDevice
@@ -484,11 +485,18 @@ class PersistentNocRepository(
         sshHostKeyPin: String = ""
     ): DeviceCredentialProfile {
         val existing = if (id.isNotBlank()) dao.getCredentialById(id) else null
+        require(readOnlyEnforced && companyId.isNotBlank() && port in 1..65535)
+        require(existing == null || existing.companyId == companyId)
+        val sameBinding = existing != null && existing.readOnlyEnforced &&
+            existing.host.equals(host.trim(), true) && existing.port == port &&
+            existing.protocol == protocol.name && existing.username == username.trim() &&
+            existing.sshHostKeyPin == sshHostKeyPin
         val encrypted = if (plaintextSecret.isNotBlank()) {
             KeystoreCredentialVault.encryptSecret(plaintextSecret)
         } else {
-            existing?.encryptedSecret.orEmpty()
+            if (sameBinding) existing.encryptedSecret.orEmpty() else ""
         }
+        require(!com.example.noc.config.DeviceConfigValidation.requiresSecret(protocol) || encrypted.isNotEmpty())
         val entity = DeviceCredentialEntity(
             id = id.ifBlank { "cred_${UUID.randomUUID().toString().take(8)}" },
             companyId = companyId,
@@ -499,7 +507,7 @@ class PersistentNocRepository(
             username = username.trim(),
             encryptedSecret = encrypted,
             snmpPrivProtocol = snmpPrivProtocol,
-            sshHostKeyPin = sshHostKeyPin.ifBlank { existing?.sshHostKeyPin.orEmpty() },
+            sshHostKeyPin = sshHostKeyPin,
             readOnlyEnforced = readOnlyEnforced,
             lastUsedMillis = System.currentTimeMillis()
         )
@@ -507,8 +515,12 @@ class PersistentNocRepository(
         return entity.toDomain()
     }
 
-    suspend fun resolveDecryptedSecret(credentialId: String): String {
-        val entity = dao.getCredentialById(credentialId) ?: return ""
+    suspend fun resolveDecryptedSecret(profile: DeviceCredentialProfile): String {
+        val entity = dao.getCredentialById(profile.id) ?: return ""
+        val current = entity.toDomain()
+        if (!profile.readOnlyEnforced || !ProductionReadOnlyGuard.matchesProfile(
+                current, profile.companyId, profile.host, profile.protocol, profile.port
+            ) || current.username != profile.username || current.sshHostKeyPin != profile.sshHostKeyPin) return ""
         return KeystoreCredentialVault.decryptSecret(entity.encryptedSecret)
     }
 
@@ -528,10 +540,13 @@ class PersistentNocRepository(
         apiUseTls: Boolean = false
     ): com.example.noc.model.CpeCredentialProfile {
         val existing = if (id.isNotBlank()) dao.getCpeCredentialById(id) else null
+        require(existing == null || existing.companyId == companyId)
+        val sameBinding = existing != null && existing.family == family.name &&
+            existing.username == (if (family.isPasswordOnly) "" else username.trim())
         val encrypted = if (plaintextSecret.isNotBlank()) {
             KeystoreCredentialVault.encryptSecret(plaintextSecret)
         } else {
-            existing?.encryptedSecret.orEmpty()
+            if (sameBinding) existing.encryptedSecret.orEmpty() else ""
         }
         val resolvedOrder = sortOrder ?: existing?.sortOrder
             ?: ((dao.getCpeCredentialsByCompany(companyId).filter { it.family == family.name }.maxOfOrNull { it.sortOrder } ?: -1) + 1)

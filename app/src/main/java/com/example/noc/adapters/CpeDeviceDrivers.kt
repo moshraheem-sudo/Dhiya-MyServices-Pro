@@ -1,5 +1,6 @@
 package com.example.noc.adapters
 
+import com.example.core.security.ProductionReadOnlyGuard
 import com.example.noc.contracts.CompanyApiOutcome
 import com.example.noc.contracts.MikroTikProtocolKind
 import com.example.noc.contracts.RouterOsCredentialHandle
@@ -56,6 +57,11 @@ internal class CpeHttpSession(
 
     suspend fun request(method: String, path: String, formBody: String? = null): Response =
         withContext(Dispatchers.IO) {
+            if (port !in 1..65535 || host != host.trim() ||
+                ProductionReadOnlyGuard.validateProductionDeviceTarget(host, useTls).isFailure ||
+                !ProductionReadOnlyGuard.allowsCpeRequest(method, path, formBody)) {
+                throw java.io.IOException("CPE request denied")
+            }
             val socket: Socket = TransportSockets.tcpConnector(transport)(host, port, useTls)
                 ?: throw java.io.IOException("Transport ${transport.kind} cannot provide a socket for HTTP device login")
             socket.soTimeout = timeoutMs

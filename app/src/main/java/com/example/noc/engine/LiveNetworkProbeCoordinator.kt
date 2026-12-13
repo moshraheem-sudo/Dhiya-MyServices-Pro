@@ -1,5 +1,6 @@
 package com.example.noc.engine
 
+import com.example.core.security.ProductionReadOnlyGuard
 import com.example.core.utils.NetworkProbeHelper
 import com.example.core.utils.ProbeResult
 import com.example.data.model.Subscriber
@@ -123,6 +124,11 @@ class LiveNetworkProbeCoordinator(
         return if (out.state == ConnectivityState.MEASURED) null else out
     }
 
+    private fun deniedProfile(node: NocNode) = suspectedOutcome(
+        node, ProbeOutcome.Failed(ConnectivityState.AUTH_FAILED, "Read-only profile required", 0),
+        System.currentTimeMillis()
+    )
+
     private fun suspectedOutcome(node: NocNode, gate: ProbeOutcome, now: Long): NodeProbeOutcome {
         val nextFailures = node.consecutiveFailures + 1
         val assessment = OutageAssessment.assess(gate.state, nextFailures, routeVerified())
@@ -221,10 +227,10 @@ class LiveNetworkProbeCoordinator(
         credentials: List<DeviceCredentialProfile>,
         subscribers: List<Subscriber>
     ): Result<MonitoringRunRecord> {
-        val effectiveNodes = if (profile?.includeMikrotik == false) {
-            nodes.filter { !it.vendor.contains("mikrotik", ignoreCase = true) }
-        } else nodes
-        val effectiveOlts = if (profile?.includeOlts == false) emptyList() else olts
+        val effectiveNodes = nodes.filter {
+            it.companyId == companyId && (profile?.includeMikrotik != false || !it.vendor.contains("mikrotik", true))
+        }
+        val effectiveOlts = if (profile?.includeOlts == false) emptyList() else olts.filter { it.companyId == companyId }
         val startedAt = System.currentTimeMillis()
         val runId = "run_${UUID.randomUUID().toString().take(8)}"
         val profileName = profile?.name ?: "Default Bounded Sweep"
@@ -270,10 +276,11 @@ class LiveNetworkProbeCoordinator(
                 effectiveNodes.map { node ->
                     async {
                         semaphore.withPermit {
-                            val matchingCred = credentials.firstOrNull {
-                                it.host.equals(node.ipAddress, ignoreCase = true)
+                            val matchingCred = credentials.singleOrNull {
+                                ProductionReadOnlyGuard.matchesProfile(it, companyId, node.ipAddress, node.managementProtocol) &&
+                                    node.companyId == companyId && node.readOnlyEnforced
                             }
-                            val secret = matchingCred?.let { persistentRepo.resolveDecryptedSecret(it.id) }.orEmpty()
+                            val secret = matchingCred?.let { persistentRepo.resolveDecryptedSecret(it) }.orEmpty()
                             probeSingleNodeWithRetry(node, matchingCred, secret, effectivePolicy)
                         }
                     }
@@ -305,16 +312,29 @@ class LiveNetworkProbeCoordinator(
                                     oltUnsupported++
                                     oltLogs += "${olt.name}: UNSUPPORTED (${olt.vendor.labelAr})"
                                 } else {
-                                    val cred = credentials.firstOrNull { it.id == olt.credentialProfileId }
-                                        ?: credentials.firstOrNull { it.host.equals(olt.host, ignoreCase = true) }
-                                    val secret = cred?.let { persistentRepo.resolveDecryptedSecret(it.id) }.orEmpty()
+                                    val cred = credentials.singleOrNull {
+                                        (olt.credentialProfileId.isNullOrBlank() || it.id == olt.credentialProfileId) &&
+                                            olt.companyId == companyId && ProductionReadOnlyGuard.matchesProfile(
+                                                it, companyId, olt.host, olt.protocol, olt.port)
+                                    }
+                                    if (cred == null || cred.protocol !in setOf(ManagementProtocol.SNMPV2C, ManagementProtocol.SNMPV3)) {
+                                        oltFailed++
+                                        oltLogs += "Missing or ambiguous read-only OLT profile"
+                                        return@withPermit
+                                    }
+                                    val secret = persistentRepo.resolveDecryptedSecret(cred)
                                     val ver = if (olt.protocol == ManagementProtocol.SNMPV3) SnmpVersion.V3_AUTH_PRIV else SnmpVersion.V2C
-                                    val secRef = cred?.username?.takeIf { it.isNotBlank() }
-                                        ?: if (ver == SnmpVersion.V3_AUTH_PRIV) "noc_readonly" else "public"
+                                    val secRef = if (ver == SnmpVersion.V2C) secret.ifBlank {
+                                        cred.username.takeUnless { it == "SNMPv2c" }.orEmpty()
+                                    } else cred.id
+                                    if (secRef.isBlank() || (ver == SnmpVersion.V3_AUTH_PRIV && secret.isBlank())) {
+                                        oltFailed++
+                                        return@withPermit
+                                    }
                                     if (ver == SnmpVersion.V3_AUTH_PRIV) {
                                         snmpClient.registerV3Config(
                                             secRef,
-                                            SnmpV3AuthConfig(secRef, secret, secret, useSha256 = true, useAesPriv = true)
+                                            SnmpV3AuthConfig(cred.username, secret, secret, useSha256 = true, useAesPriv = true)
                                         )
                                     }
                                     val target = SnmpTargetSpec(olt.host, olt.port, ver, secRef)
@@ -425,7 +445,12 @@ class LiveNetworkProbeCoordinator(
         secretOverride: String?,
         subscribers: List<Subscriber>
     ): NodeProbeOutcome {
-        val resolvedSecret = secretOverride ?: credential?.let { persistentRepo.resolveDecryptedSecret(it.id) }.orEmpty()
+        if (credential != null && !ProductionReadOnlyGuard.matchesProfile(
+                credential, node.companyId, node.ipAddress, node.managementProtocol)) {
+            return deniedProfile(node)
+        }
+        if (!node.readOnlyEnforced) return deniedProfile(node)
+        val resolvedSecret = secretOverride ?: credential?.let { persistentRepo.resolveDecryptedSecret(it) }.orEmpty()
         val outcome = probeSingleNodeWithRetry(node, credential, resolvedSecret, retryPolicy)
         persistentRepo.recordMeasuredTelemetry(
             companyId = node.companyId,
@@ -490,6 +515,7 @@ class LiveNetworkProbeCoordinator(
         secret: String
     ): NodeProbeOutcome {
         val now = System.currentTimeMillis()
+        if (!node.readOnlyEnforced) return deniedProfile(node)
         // Phase 7C.2-E.3-A: an explicitly mapped node that is NOT on the
         // verified direct LAN is polled through the authorized typed remote
         // operation path. Its result (success or failure) is final for this
@@ -499,7 +525,9 @@ class LiveNetworkProbeCoordinator(
         remoteMappingFor(node)?.let { mapping ->
             return attemptRemoteProbeOnce(node, mapping, now)
         }
-        val proto = credential?.protocol ?: node.managementProtocol
+        if (credential != null && !ProductionReadOnlyGuard.matchesProfile(
+                credential, node.companyId, node.ipAddress, node.managementProtocol)) return deniedProfile(node)
+        val proto = node.managementProtocol
 
         when (proto) {
             ManagementProtocol.SSH -> {
@@ -636,19 +664,21 @@ class LiveNetworkProbeCoordinator(
 
             ManagementProtocol.SNMPV2C,
             ManagementProtocol.SNMPV3 -> {
+                if (credential == null || (proto == ManagementProtocol.SNMPV3 && secret.isBlank()))
+                    return deniedProfile(node)
                 val target = SnmpTargetSpec(
-                    host = credential?.host?.ifBlank { node.ipAddress } ?: node.ipAddress,
-                    port = credential?.port ?: 161,
+                    host = credential.host,
+                    port = credential.port,
                     version = if (proto == ManagementProtocol.SNMPV2C) SnmpVersion.V2C else SnmpVersion.V3_AUTH_PRIV,
                     securityProfileRef = if (proto == ManagementProtocol.SNMPV2C) {
-                        secret.ifBlank { credential?.username ?: "public" }
+                        secret.ifBlank { credential.username.takeUnless { it == "SNMPv2c" }.orEmpty() }
                     } else {
-                        credential?.username ?: "noc_readonly"
+                        credential.id
                     }
                 )
-                if (proto == ManagementProtocol.SNMPV3 && credential != null && secret.isNotBlank()) {
+                if (proto == ManagementProtocol.SNMPV3) {
                     snmpClient.registerV3Config(
-                        credential.username,
+                        credential.id,
                         com.example.noc.adapters.SnmpV3AuthConfig(
                             username = credential.username,
                             authPassword = secret,

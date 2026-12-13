@@ -1,5 +1,6 @@
 package com.example.noc.adapters
 
+import com.example.core.security.ProductionReadOnlyGuard
 import com.example.data.model.DeviceVendor
 import com.example.noc.contracts.CompanyApiOutcome
 import com.example.noc.contracts.SnmpClientContract
@@ -97,9 +98,13 @@ class RealSnmpClient(
 
     override val provenance: SpecProvenance = SpecProvenance.CONFIRMED_LOCAL_RUNTIME
 
-    private val v3ConfigRegistry = mutableMapOf<String, SnmpV3AuthConfig>()
+    private val v3ConfigRegistry = java.util.concurrent.ConcurrentHashMap<String, SnmpV3AuthConfig>()
 
     fun registerV3Config(profileRef: String, config: SnmpV3AuthConfig) {
+        if (config.authPassword.isBlank() || config.username.isBlank()) {
+            v3ConfigRegistry.remove(profileRef)
+            return
+        }
         v3ConfigRegistry[profileRef] = config
     }
 
@@ -107,7 +112,10 @@ class RealSnmpClient(
         target: SnmpTargetSpec,
         oids: List<String>
     ): CompanyApiOutcome<List<SnmpVarBind>> = withContext(Dispatchers.IO) {
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(target.host, useHttpsOrTunnel = false)
+        if (target.securityProfileRef.isBlank() || target.port !in 1..65535) {
+            return@withContext CompanyApiOutcome.Unconfigured("SNMP read-only profile required")
+        }
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(target.host, useHttpsOrTunnel = false)
         if (guard.isFailure) {
             return@withContext CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked host")
         }
@@ -119,14 +127,14 @@ class RealSnmpClient(
             try {
                 val res = when (target.version) {
                     SnmpVersion.V1, SnmpVersion.V2C -> {
-                        val community = target.securityProfileRef.ifBlank { "public" }
+                        val community = target.securityProfileRef
                         val reqBytes = SnmpBerCodec.buildV2cGetRequest(community, requestId = 1001 + attempt, oids = oids)
-                        val respBytes = udpExchange.exchange(target.host.trim(), target.port, reqBytes, timeoutMs)
+                        val respBytes = exchangeRead(target.host.trim(), target.port, reqBytes, timeoutMs)
                         SnmpBerCodec.parseV2cResponse(respBytes)
                     }
                     SnmpVersion.V3_AUTH_PRIV -> {
                         val cfg = v3ConfigRegistry[target.securityProfileRef]
-                            ?: SnmpV3AuthConfig(username = target.securityProfileRef.ifBlank { "readonly" })
+                            ?: return@withContext CompanyApiOutcome.Unconfigured("SNMPv3 profile required")
                         executeSnmpV3Get(target, cfg, oids, attempt)
                     }
                 }
@@ -142,12 +150,15 @@ class RealSnmpClient(
         target: SnmpTargetSpec,
         rootOid: String
     ): CompanyApiOutcome<List<SnmpVarBind>> = withContext(Dispatchers.IO) {
-        val guard = ManagementAccessGuard.validateReadOnlyTarget(target.host, useHttpsOrTunnel = false)
+        if (target.securityProfileRef.isBlank() || target.port !in 1..65535) {
+            return@withContext CompanyApiOutcome.Unconfigured("SNMP read-only profile required")
+        }
+        val guard = ProductionReadOnlyGuard.validateProductionDeviceTarget(target.host, useHttpsOrTunnel = false)
         if (guard.isFailure) {
             return@withContext CompanyApiOutcome.Unauthorized(403, guard.exceptionOrNull()?.message ?: "Blocked host")
         }
         val start = System.currentTimeMillis()
-        val community = target.securityProfileRef.ifBlank { "public" }
+        val community = target.securityProfileRef
         val collected = mutableListOf<SnmpVarBind>()
         var currentOid = rootOid
         try {
@@ -155,12 +166,12 @@ class RealSnmpClient(
                 val vbs = when (target.version) {
                     SnmpVersion.V1, SnmpVersion.V2C -> {
                         val req = SnmpBerCodec.buildV2cGetNextRequest(community, 2000 + idx, listOf(currentOid))
-                        val resp = udpExchange.exchange(target.host.trim(), target.port, req, timeoutMs)
+                        val resp = exchangeRead(target.host.trim(), target.port, req, timeoutMs)
                         SnmpBerCodec.parseV2cResponse(resp)
                     }
                     SnmpVersion.V3_AUTH_PRIV -> {
                         val cfg = v3ConfigRegistry[target.securityProfileRef]
-                            ?: SnmpV3AuthConfig(username = target.securityProfileRef.ifBlank { "readonly" })
+                            ?: return@withContext CompanyApiOutcome.Unconfigured("SNMPv3 profile required")
                         executeSnmpV3Get(target, cfg, listOf(currentOid), idx, useGetNext = true)
                     }
                 }
@@ -226,7 +237,7 @@ class RealSnmpClient(
         val msgId = 5000 + attempt
         // 1. USM Engine Discovery (empty engineID, empty username, flags = 0x04 reportable)
         val discoveryPacket = SnmpBerCodec.buildV3DiscoveryRequest(msgId)
-        val discoveryResp = udpExchange.exchange(target.host.trim(), target.port, discoveryPacket, timeoutMs)
+        val discoveryResp = exchangeRead(target.host.trim(), target.port, discoveryPacket, timeoutMs)
         val usmParams = SnmpBerCodec.parseV3UsmParams(discoveryResp)
 
         // 2. Build authenticated/encrypted GetRequest/GetNextRequest per RFC 3414
@@ -249,11 +260,32 @@ class RealSnmpClient(
                 oids = oids
             )
         }
-        val respBytes = udpExchange.exchange(target.host.trim(), target.port, reqPacket, timeoutMs)
+        val respBytes = exchangeRead(target.host.trim(), target.port, reqPacket, timeoutMs)
         return SnmpBerCodec.parseV3Response(respBytes, cfg, usmParams.engineId)
     }
 
+    // Only codec-built GET, GETNEXT and discovery packets enter this scope.
+    // The transport can switch threads. Bind the original array by identity and
+    // send a snapshot so a caller cannot substitute another payload or target.
+    private fun exchangeRead(host: String, port: Int, packet: ByteArray, timeout: Int): ByteArray {
+        pending[packet] = Datagram(host, port, packet.copyOf())
+        return try {
+            udpExchange.exchange(host, port, packet, timeout)
+        } finally {
+            pending.remove(packet)
+        }
+    }
+
     companion object {
+        private class Datagram(val host: String, val port: Int, val bytes: ByteArray)
+        private val pending = java.util.concurrent.ConcurrentHashMap<ByteArray, Datagram>()
+
+        internal fun authorizedPacket(host: String, port: Int, packet: ByteArray): ByteArray? {
+            val read = pending[packet] ?: return null
+            if (read.host != host || read.port != port || !read.bytes.contentEquals(packet)) return null
+            return read.bytes.copyOf()
+        }
+
         private fun defaultUdpExchange(host: String, port: Int, requestBytes: ByteArray, timeoutMs: Int): ByteArray {
             DatagramSocket().use { sock ->
                 sock.soTimeout = timeoutMs
@@ -302,6 +334,7 @@ object SnmpBerCodec {
 
     private fun buildV2cPdu(community: String, requestId: Int, pduTag: Byte, oids: List<String>): ByteArray {
         val varBinds = oids.map { oid -> tlv(TAG_SEQ, encodeOid(oid) + tlv(TAG_NULL, ByteArray(0))) }
+        require(ProductionReadOnlyGuard.allowsSnmpPdu(pduTag)) { "SNMP operation denied" }
         val pduBody = encodeInt(requestId) + encodeInt(0) + encodeInt(0) + tlv(TAG_SEQ, concat(varBinds))
         return tlv(TAG_SEQ, encodeInt(1) + tlv(TAG_OCTET, community.toByteArray()) + tlv(pduTag, pduBody))
     }
@@ -352,6 +385,7 @@ object SnmpBerCodec {
             encodeInt(msgId) + encodeInt(4096) + tlv(TAG_OCTET, byteArrayOf(flags.toByte())) + encodeInt(3)
         )
         val varBinds = oids.map { oid -> tlv(TAG_SEQ, encodeOid(oid) + tlv(TAG_NULL, ByteArray(0))) }
+        require(ProductionReadOnlyGuard.allowsSnmpPdu(pduTag)) { "SNMP operation denied" }
         val pduBody = encodeInt(msgId) + encodeInt(0) + encodeInt(0) + tlv(TAG_SEQ, concat(varBinds))
         val plainScopedPdu = tlv(TAG_SEQ, tlv(TAG_OCTET, engineId) + tlv(TAG_OCTET, ByteArray(0)) + tlv(pduTag, pduBody))
 
