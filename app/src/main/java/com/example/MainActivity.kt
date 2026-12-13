@@ -107,6 +107,7 @@ import com.example.ui.screens.PackagesAndCardsScreen
 import com.example.ui.screens.PortalAndMessagingScreen
 import com.example.ui.screens.QuickActionsModalSheet
 import com.example.ui.screens.ReceiptArchiveScreen
+import com.example.ui.screens.RemoteDeviceMappingsScreen
 import com.example.ui.screens.ReportsAndPrintScreen
 import com.example.ui.screens.SalesAndInventoryScreen
 import androidx.navigation.NavType
@@ -538,6 +539,7 @@ private fun AuthenticatedErpShell(
                                 onOpenFeatureStories = { showFeatureStories = true },
                                 onExitGuestMode = onExitGuestMode,
                                 onOpenCpeCredentials = { navController.navigate(AppRoutes.CPE_CREDENTIALS) },
+                                onOpenRemoteMappings = { navController.navigate(AppRoutes.REMOTE_MAPPINGS) },
                                 onOpenPortalMessaging = { navController.navigate(AppRoutes.PORTAL_MESSAGING) },
                                 onOpenNotifications = { navController.navigate(AppRoutes.NOTIFICATIONS) },
                                 onBack = { navController.popBackStack() }
@@ -545,6 +547,9 @@ private fun AuthenticatedErpShell(
                         }
                         composable(AppRoutes.CPE_CREDENTIALS) {
                             DeviceLoginCredentialsScreen(state = state, viewModel = mainVm, onBack = { navController.popBackStack() })
+                        }
+                        composable(AppRoutes.REMOTE_MAPPINGS) {
+                            RemoteDeviceMappingsScreen(state = state, viewModel = mainVm, onBack = { navController.popBackStack() })
                         }
                         composable(AppRoutes.ACTIVATION_REQUESTS) {
                             ActivationRequestsScreen(state = state, viewModel = mainVm, onBack = { navController.popBackStack() })

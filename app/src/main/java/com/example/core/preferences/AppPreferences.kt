@@ -93,7 +93,11 @@ data class UserUiPreferences(
     val relayEnabled: Boolean = false,
     val relayBaseUrl: String = "",
     val relayWsUrl: String = "",
-    val relayTokenCipher: String = ""
+    val relayTokenCipher: String = "",
+    // Phase 7C.2-E.3-C.2: explicit remote device mappings, JSON-encoded by
+    // RemoteDeviceMappingCodec. Identifiers + typed operation params only —
+    // never credentials. Empty (default) means NO remote mappings exist.
+    val remoteDeviceMappingsJson: String = ""
     // Phase 7B.4: legacy plaintext CPE credential strings REMOVED.
     // Subscriber-device credentials now live only as ordered Keystore-encrypted
     // CpeCredentialProfile rows in Room (company-scoped); no defaults are hardcoded.
@@ -135,6 +139,7 @@ class AppPreferencesRepository(
         val RELAY_BASE_URL = stringPreferencesKey("relay_base_url")
         val RELAY_WS_URL = stringPreferencesKey("relay_ws_url")
         val RELAY_TOKEN_CIPHER = stringPreferencesKey("relay_token_cipher")
+        val REMOTE_DEVICE_MAPPINGS_JSON = stringPreferencesKey("remote_device_mappings_json")
         val CPE_TPLINK = stringPreferencesKey("cpe_tplink_creds")
         val CPE_UBIQUITI = stringPreferencesKey("cpe_ubiquiti_creds")
         val CPE_ONU = stringPreferencesKey("cpe_onu_creds")
@@ -172,6 +177,7 @@ class AppPreferencesRepository(
             relayBaseUrl = prefs[Keys.RELAY_BASE_URL] ?: "",
             relayWsUrl = prefs[Keys.RELAY_WS_URL] ?: "",
             relayTokenCipher = prefs[Keys.RELAY_TOKEN_CIPHER] ?: "",
+            remoteDeviceMappingsJson = prefs[Keys.REMOTE_DEVICE_MAPPINGS_JSON] ?: "",
         )
     }
 
@@ -334,6 +340,15 @@ class AppPreferencesRepository(
     }
 
     /** Store the relay gateway token encrypted at rest. Blank clears it. Never logs the value. */
+    /** Phase 7C.2-E.3-C.2: persist the encoded remote-mapping set (empty clears). */
+    suspend fun updateRemoteDeviceMappingsJson(json: String) {
+        inMemoryForTesting?.let { flow ->
+            flow.update { it.copy(remoteDeviceMappingsJson = json) }
+            return
+        }
+        context.dataStore.edit { it[Keys.REMOTE_DEVICE_MAPPINGS_JSON] = json }
+    }
+
     suspend fun updateRelayToken(plainToken: String) {
         val cipher = if (plainToken.isBlank()) "" else KeystoreCredentialVault.encryptSecret(plainToken.trim())
         inMemoryForTesting?.let { flow ->

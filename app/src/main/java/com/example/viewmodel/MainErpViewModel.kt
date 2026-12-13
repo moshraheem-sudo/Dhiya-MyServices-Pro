@@ -169,9 +169,16 @@ class MainErpViewModel(
     // company isolation comes from the active company in UI state. Additive:
     // direct-LAN probing and all subscriber interfaces are unchanged.
     /** Explicit nodeId -> RemoteDeviceMapping configuration for E.3-A.
-     *  Empty until an authorized settings surface populates it; the broker
+     *  Phase 7C.2-E.3-C.2: reactive persisted configuration (empty by
+     *  default — no automatic mappings are ever derived). The broker
      *  remains the authority for every dispatched operation. */
-    val remoteDeviceMappings: Map<String, com.example.noc.engine.RemoteDeviceMapping> = emptyMap()
+    private val _remoteDeviceMappings =
+        kotlinx.coroutines.flow.MutableStateFlow<Map<String, com.example.noc.engine.RemoteDeviceMapping>>(emptyMap())
+    val remoteDeviceMappingsFlow: kotlinx.coroutines.flow.StateFlow<Map<String, com.example.noc.engine.RemoteDeviceMapping>> =
+        _remoteDeviceMappings.asStateFlow()
+    val remoteDeviceMappings: Map<String, com.example.noc.engine.RemoteDeviceMapping>
+        get() = _remoteDeviceMappings.value
+    private var lastRemoteMappingsJson: String? = null
 
     val remoteOperationClient = com.example.noc.transport.RemoteOperationClient(
         relayTransport = relayTransport,
@@ -193,7 +200,7 @@ class MainErpViewModel(
             // are explicit configuration only — none are fabricated here; an
             // empty set preserves today's direct-LAN behavior exactly.
             remoteOperationClientProvider = { remoteOperationClient },
-            remoteMappingsProvider = { remoteDeviceMappings }
+            remoteMappingsProvider = { _remoteDeviceMappings.value }
         )
     }
 
@@ -212,6 +219,18 @@ class MainErpViewModel(
         viewModelScope.launch { runCatching { prefsRepo.purgeLegacyPlaintextCpeCredentials() } }
         // Phase 7C.1: wire persisted relay settings into the shared transport + heartbeat status.
         startRelayStatusLoop()
+        // Phase 7C.2-E.3-C.2: load persisted remote mappings (fail-closed decode).
+        viewModelScope.launch {
+            prefsRepo.preferencesFlow.collect { prefs ->
+                val json = prefs.remoteDeviceMappingsJson
+                if (json != lastRemoteMappingsJson) {
+                    lastRemoteMappingsJson = json
+                    _remoteDeviceMappings.value =
+                        com.example.noc.engine.RemoteDeviceMappingCodec.decode(json)
+                    _uiState.update { it.copy(remoteDeviceMappings = scopedRemoteEntries(prefs)) }
+                }
+            }
+        }
         lanMonitor?.startObserving { computeTargetSubnets(_uiState.value) }
         if (persistentNocRepo != null) {
             viewModelScope.launch {
@@ -359,6 +378,81 @@ class MainErpViewModel(
 
     fun updateRelayToken(plainToken: String) {
         viewModelScope.launch { runCatching { prefsRepo.updateRelayToken(plainToken) } }
+    }
+
+    // ── Phase 7C.2-E.3-C.2: remote device mapping settings ──────────────────
+    // Explicit configuration only: mappings are never derived from devices,
+    // network data, or defaults. Empty by default. Company isolation is
+    // enforced here (single-company scope must match the active company;
+    // combined scope must name a known company) and re-verified by the
+    // broker at dispatch time. No credential material exists in a mapping.
+
+    private fun scopedRemoteEntries(prefs: UserUiPreferences): List<RemoteDeviceMappingEntry> {
+        val activeId = _uiState.value.activeCompany?.id ?: prefs.activeCompanyId
+        return _remoteDeviceMappings.value.entries
+            .filter { (_, m) -> prefs.allCompaniesCombined || activeId.isBlank() || m.companyId == activeId }
+            .map { (nodeId, m) -> RemoteDeviceMappingEntry(nodeId, m) }
+            .sortedBy { it.nodeId }
+    }
+
+    private fun persistRemoteMappings(newMap: Map<String, com.example.noc.engine.RemoteDeviceMapping>) {
+        _remoteDeviceMappings.value = newMap
+        val json = com.example.noc.engine.RemoteDeviceMappingCodec.encode(newMap)
+        lastRemoteMappingsJson = json
+        viewModelScope.launch { runCatching { prefsRepo.updateRemoteDeviceMappingsJson(json) } }
+        _uiState.update {
+            it.copy(remoteDeviceMappings = newMap.entries
+                .filter { (_, m) ->
+                    it.prefs.allCompaniesCombined || it.activeCompany == null || m.companyId == it.activeCompany.id
+                }
+                .map { (nodeId, m) -> RemoteDeviceMappingEntry(nodeId, m) }
+                .sortedBy { e -> e.nodeId })
+        }
+    }
+
+    /**
+     * Validates and persists a mapping for [nodeId] (insert or edit-replace).
+     * Returns null on success, otherwise a stable error code the UI localizes:
+     * `role`, `node`, `company`, `onu`, `duplicate`, or `invalid`.
+     */
+    fun saveRemoteDeviceMapping(
+        nodeId: String,
+        mapping: com.example.noc.engine.RemoteDeviceMapping
+    ): String? {
+        val state = _uiState.value
+        if (!state.rolePermissions.canManageNocTopology) return "role"
+        if (nodeId.isBlank()) return "node"
+        val combined = state.prefs.allCompaniesCombined
+        val activeId = state.activeCompany?.id.orEmpty()
+        val companyOk = if (combined) {
+            state.companies.any { it.id == mapping.companyId }
+        } else {
+            activeId.isNotBlank() && mapping.companyId == activeId
+        }
+        if (!companyOk) return "company"
+        if (!mapping.onuId.isNullOrBlank()) {
+            val scopedOnus = state.noc.onus.filter { it.companyId == mapping.companyId }
+            if (scopedOnus.isNotEmpty() && scopedOnus.none { it.id == mapping.onuId }) return "onu"
+        }
+        if (com.example.noc.engine.RemoteDeviceMappingCodec.isDuplicate(_remoteDeviceMappings.value, nodeId, mapping)) {
+            return "duplicate"
+        }
+        persistRemoteMappings(_remoteDeviceMappings.value + (nodeId.trim() to mapping))
+        notifySuccess("تم حفظ ربط الجهاز البعيد")
+        return null
+    }
+
+    /** Deletes the mapping for [nodeId]. Returns null on success or an error code. */
+    fun deleteRemoteDeviceMapping(nodeId: String): String? {
+        val state = _uiState.value
+        if (!state.rolePermissions.canManageNocTopology) return "role"
+        val existing = _remoteDeviceMappings.value[nodeId] ?: return "notfound"
+        if (!state.prefs.allCompaniesCombined) {
+            val activeId = state.activeCompany?.id.orEmpty()
+            if (activeId.isNotBlank() && existing.companyId != activeId) return "company"
+        }
+        persistRemoteMappings(_remoteDeviceMappings.value - nodeId)
+        return null
     }
 
     /** One immediate heartbeat attempt (Settings "Test connection"). Refreshes
@@ -644,6 +738,10 @@ class MainErpViewModel(
                 fieldTasks = scopedTasks,
                 activationRequests = scopedActivationReqs,
                 kpis = kpis,
+                remoteDeviceMappings = _remoteDeviceMappings.value.entries
+                    .filter { (_, m) -> matches(m.companyId) }
+                    .map { (nodeId, m) -> RemoteDeviceMappingEntry(nodeId, m) }
+                    .sortedBy { it.nodeId },
                 unreadNotificationsCount = scopedNotifs.count { !it.read },
                 noc = scopedNoc
             )

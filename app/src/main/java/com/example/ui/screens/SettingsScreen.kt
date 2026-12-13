@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.preferences.AppFontFamily
+import androidx.compose.material.icons.filled.Lan
 import com.example.core.preferences.AppLanguage
 import com.example.core.preferences.DesignStyle
 import com.example.core.preferences.DisplayScale
@@ -104,6 +105,7 @@ fun SettingsScreen(
     onOpenFeatureStories: () -> Unit = {},
     onExitGuestMode: () -> Unit = {},
     onOpenCpeCredentials: () -> Unit = {},
+    onOpenRemoteMappings: () -> Unit = {},
     onOpenPortalMessaging: () -> Unit = {},
     onOpenNotifications: () -> Unit = {},
     onBack: () -> Unit
@@ -355,6 +357,29 @@ fun SettingsScreen(
                                 enabled = state.rolePermissions.canManageNocTopology || state.rolePermissions.canManageCompanySettings,
                                 onClick = onOpenCpeCredentials,
                                 modifier = Modifier.testTag("open_cpe_credentials_btn")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Lan, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(tr("ربط الأجهزة البعيدة (عبر البوابة)", "Remote Device Mappings (via Gateway)"), fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    tr(
+                                        "${state.remoteDeviceMappings.size} ربط صريح · فارغ افتراضياً ولا يُشتق تلقائياً",
+                                        "${state.remoteDeviceMappings.size} explicit mappings · empty by default, never auto-derived"
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CompactOutlinedButton(
+                                text = tr("فتح", "Open"),
+                                enabled = state.rolePermissions.canManageNocTopology,
+                                onClick = onOpenRemoteMappings,
+                                modifier = Modifier.testTag("open_remote_mappings_btn")
                             )
                         }
 
