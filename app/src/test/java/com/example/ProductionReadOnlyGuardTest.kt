@@ -100,7 +100,9 @@ class ProductionReadOnlyGuardTest {
         // use the public API shape — valid typed op passes the guard stage
         // and fails later at transport-unconfigured instead.
         val client = com.example.noc.transport.RemoteOperationClient(
-            relayTransport = com.example.noc.transport.DisabledRelayTransport()
+            relayTransport = com.example.noc.transport.ConfigurableRelayTransport(
+                com.example.noc.transport.RelayEndpointConfig(enabled = false)
+            )
         )
         val outcome = client.execute(
             RemoteOperationRequest(
